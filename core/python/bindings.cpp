@@ -51,6 +51,24 @@ nb::list results_list(const std::vector<SearchResult>& results) {
     return out;
 }
 
+nb::dict span_dict(const SpanResult& s) {
+    nb::dict d;
+    d["span_id"] = s.span_id;
+    d["episode_id"] = s.episode_id;
+    d["session_id"] = s.session_id;
+    d["role"] = s.role;
+    d["text"] = s.text;
+    d["score"] = s.score;
+    d["observed_at"] = s.observed_at;
+    return d;
+}
+
+nb::list spans_list(const std::vector<SpanResult>& spans) {
+    nb::list out;
+    for (const auto& s : spans) out.append(span_dict(s));
+    return out;
+}
+
 SearchResult result_from_dict(const nb::dict& d) {
     SearchResult r;
     r.cell_id = nb::cast<uint64_t>(d["cell_id"]);
@@ -225,6 +243,96 @@ NB_MODULE(_core, m) {
                  s.add_embedding(cell_id, vec);
              },
              nb::arg("cell_id"), nb::arg("vector"))
+        .def("add_span_embedding",
+             [](Store& s, uint64_t span_id, const std::vector<float>& vec) {
+                 s.add_span_embedding(span_id, vec);
+             },
+             nb::arg("span_id"), nb::arg("vector"))
+        .def("episode_spans",
+             [](const Store& s, uint64_t episode_id) {
+                 return spans_list(s.episode_spans(episode_id));
+             },
+             nb::arg("episode_id"),
+             "Verbatim EpisodeSpans indexed for an episode.")
+        .def("search_spans",
+             [](const Store& s, const std::string& text, int time_mode,
+                int64_t time_start, int64_t time_end, uint32_t candidate_cap,
+                const std::string& subject_hint,
+                const std::string& predicate_hint,
+                const std::vector<float>& query_vec, size_t top_k) {
+                 if (time_mode < 0 || time_mode > 4)
+                     throw nb::value_error("invalid time_mode (expected 0-4)");
+                 QueryPlan plan;
+                 plan.text = text;
+                 plan.time_mode = static_cast<TimeMode>(time_mode);
+                 plan.time_start = time_start;
+                 plan.time_end = time_end;
+                 plan.candidate_cap = candidate_cap;
+                 plan.subject_hint = subject_hint;
+                 plan.predicate_hint = predicate_hint;
+                 return spans_list(s.search_spans(plan, query_vec, top_k));
+             },
+             nb::arg("text"), nb::arg("time_mode") = 4,
+             nb::arg("time_start") = 0, nb::arg("time_end") = 0,
+             nb::arg("candidate_cap") = 16u,
+             nb::arg("subject_hint") = std::string(),
+             nb::arg("predicate_hint") = std::string(),
+             nb::arg("query_vec") = std::vector<float>(),
+             nb::arg("top_k") = size_t{6},
+             "Dual-granularity Tier-2 search over verbatim EpisodeSpans.")
+        .def("link",
+             [](Store& s, int edge_type, uint64_t from_id, uint64_t to_id,
+                int64_t at) {
+                 if (edge_type < 0 || edge_type > 4)
+                     throw nb::value_error("invalid edge_type (expected 0-4)");
+                 s.link(static_cast<EdgeType>(edge_type), from_id, to_id, at);
+             },
+             nb::arg("edge_type"), nb::arg("from_id"), nb::arg("to_id"),
+             nb::arg("at") = 0,
+             "Add a typed edge between two cells.")
+        .def("list_cells",
+             [](const Store& s, size_t limit, bool include_inactive) {
+                 return results_list(s.list_cells(limit, include_inactive));
+             },
+             nb::arg("limit") = size_t{500},
+             nb::arg("include_inactive") = false,
+             "List cells in this container.")
+        .def("list_edges",
+             [](const Store& s, size_t limit) {
+                 nb::list out;
+                 for (const auto& e : s.list_edges(limit)) {
+                     nb::dict d;
+                     d["id"] = e.id;
+                     d["type"] = static_cast<int>(e.type);
+                     d["from_id"] = e.from_id;
+                     d["to_id"] = e.to_id;
+                     d["created_at"] = e.created_at;
+                     out.append(d);
+                 }
+                 return out;
+             },
+             nb::arg("limit") = size_t{2000},
+             "List active edges in this container.")
+        .def("timeline",
+             [](const Store& s, const std::string& subject,
+                const std::string& predicate) {
+                 return results_list(s.timeline(subject, predicate));
+             },
+             nb::arg("subject"), nb::arg("predicate"),
+             "Version history for (subject, predicate), newest first.")
+        .def("similar_cells",
+             [](const Store& s, const std::vector<float>& vec, size_t top_k) {
+                 nb::list out;
+                 for (const auto& [cid, sim] : s.similar_cells(vec, top_k)) {
+                     nb::dict d;
+                     d["cell_id"] = cid;
+                     d["similarity"] = sim;
+                     out.append(d);
+                 }
+                 return out;
+             },
+             nb::arg("vector"), nb::arg("top_k") = size_t{5},
+             "Top-k active cells by cosine similarity.")
 
         // --- query compilation ---
         .def("compile",
@@ -321,6 +429,7 @@ NB_MODULE(_core, m) {
 
         // --- persistence ---
         .def("save", &Store::save, nb::arg("path"))
+        .def("save_incremental", &Store::save_incremental, nb::arg("path"))
         .def("load", &Store::load, nb::arg("path"))
 
         // --- introspection ---
@@ -328,5 +437,9 @@ NB_MODULE(_core, m) {
         .def_prop_ro("edge_count", &Store::edge_count)
         .def_prop_ro("entity_count", &Store::entity_count)
         .def_prop_ro("episode_count", &Store::episode_count)
-        .def_prop_ro("projection_count", &Store::projection_count);
+        .def_prop_ro("span_count", &Store::span_count)
+        .def_prop_ro("projection_count", &Store::projection_count)
+        .def_prop_ro("memory_bytes", &Store::memory_bytes)
+        .def_prop_ro("vector_memory_bytes", &Store::vector_memory_bytes)
+        .def_prop_ro("simd_backend", &Store::simd_backend);
 }

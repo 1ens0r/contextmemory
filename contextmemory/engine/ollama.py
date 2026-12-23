@@ -26,16 +26,20 @@ from typing import Any
 
 import httpx
 
-_THINK_BLOCK = re.compile(r"<think>.*?</think>|<think>.*$|</think>", re.DOTALL)
+_THINK_BLOCK = re.compile(
+    r"<think>.*?</think>|<think>.*$|</think>|"
+    r"<thought>.*?</thought>|<thought>.*$|</thought>",
+    re.DOTALL,
+)
 
 
 def strip_thinking(text: str) -> str:
-    """Remove Qwen3-style ``<think>`` blocks from visible output.
+    """Remove inline ``<think>`` / ``<thought>`` blocks from visible output.
 
     Ollama's ``think: false`` disables the separate ``thinking`` field, but
-    thinking models (qwen3, ...) may still emit reasoning inline in
-    ``content`` — wrapped in tags or as an orphaned ``</think>``. Strip the
-    tagged reasoning before showing or scoring a response. Untagged
+    reasoning models (Qwen3/Qwen3.5, Gemma 4, ...) may still emit reasoning
+    inline in ``content`` — wrapped in tags or as an orphaned closing tag.
+    Strip the tagged reasoning before showing or scoring a response. Untagged
     freeform reasoning cannot be detected reliably; it should not be hidden
     silently.
     """
@@ -125,11 +129,13 @@ class OllamaChatClient:
         max_tokens: int = _DEFAULT_MAX_TOKENS,
         num_ctx: int = _DEFAULT_NUM_CTX,
         keep_alive: str = _KEEP_ALIVE,
+        think: bool = False,
     ) -> None:
         self._model = model
         self._max_tokens = max_tokens
         self._num_ctx = num_ctx
         self._keep_alive = keep_alive
+        self._think = think
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         self._client = httpx.Client(
             base_url=base_url.rstrip("/"),
@@ -137,6 +143,14 @@ class OllamaChatClient:
             headers=headers,
             limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
         )
+
+    @property
+    def supports_thinking(self) -> bool:
+        return True
+
+    @property
+    def think_enabled(self) -> bool:
+        return self._think
 
     def _options(
         self,
@@ -183,15 +197,20 @@ class OllamaChatClient:
         temperature: float = 0.0,
         max_tokens: int | None = None,
         json_mode: bool = False,
+        think: bool | None = None,
     ) -> str:
-        payload: dict = {
+        eff_think = False if json_mode else (self._think if think is None else think)
+        eff_max = max_tokens if max_tokens is not None else self._max_tokens
+        if eff_think:
+            eff_max = max(eff_max or 0, 1024)
+        payload: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "stream": False,
-            "think": False,
+            "think": eff_think,
             "keep_alive": self._keep_alive,
             "options": self._options(
-                temperature, max_tokens,
+                temperature, eff_max,
                 _EXTRACTION_NUM_CTX if json_mode else None,
             ),
         }
@@ -203,7 +222,29 @@ class OllamaChatClient:
         resp = self._client.post("/api/chat", json=payload)
         resp.raise_for_status()
         message = resp.json().get("message", {}) or {}
-        return strip_thinking(message.get("content", "") or "")
+        content = strip_thinking(message.get("content", "") or "")
+        # Empty-content safeguard: if thinking consumed the token budget and
+        # produced no visible answer, retry once with think=False so callers
+        # never receive an empty string.
+        if not content and (eff_think or bool(message.get("thinking"))):
+            retry_payload: dict[str, Any] = {
+                "model": self._model,
+                "messages": messages,
+                "stream": False,
+                "think": False,
+                "keep_alive": self._keep_alive,
+                "options": self._options(
+                    temperature, 256,
+                    _EXTRACTION_NUM_CTX if json_mode else None,
+                ),
+            }
+            if json_mode:
+                retry_payload["format"] = "json"
+            retry_resp = self._client.post("/api/chat", json=retry_payload)
+            retry_resp.raise_for_status()
+            retry_msg = retry_resp.json().get("message", {}) or {}
+            content = strip_thinking(retry_msg.get("content", "") or "")
+        return content
 
     def stream_complete(
         self,

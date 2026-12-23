@@ -23,7 +23,6 @@ from datetime import datetime
 from typing import Any
 
 from .api import MemoryClient
-from .engine.embedder import DeterministicHashEmbedder
 from .eval.protocol import Session, Turn
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -119,16 +118,39 @@ _TOOLS = [
 class MCPServer:
     """Stdio MCP server backed by a ContextMemory client."""
 
-    def __init__(self, container: str = "brain") -> None:
+    def __init__(
+        self,
+        container: str = "brain",
+        *,
+        auto_connect: bool = False,
+        offline: bool = True,
+        model: str | None = None,
+        embed_model: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> None:
         self._clients: dict[str, MemoryClient] = {}
         self._container = container
+        self._auto_connect = auto_connect
+        self._offline = offline
+        self._model = model
+        self._embed_model = embed_model
+        self._base_url = base_url
+        self._api_key = api_key
 
     def _client(self, container: str) -> MemoryClient:
         key = container or self._container
         if key not in self._clients:
-            self._clients[key] = MemoryClient(
-                key, embedder=DeterministicHashEmbedder()
-            )
+            if self._auto_connect and not self._offline:
+                self._clients[key] = MemoryClient.connect(
+                    key,
+                    model=self._model,
+                    embed_model=self._embed_model,
+                    base_url=self._base_url,
+                    api_key=self._api_key,
+                )
+            else:
+                self._clients[key] = MemoryClient(key)
         return self._clients[key]
 
     # --- tool implementations ----------------------------------------------
@@ -204,9 +226,8 @@ class MCPServer:
         if mid <= 0:
             return "forget requires a positive memory id"
         client = self._client(str(args.get("container", "")))
-        store = client.engine.store
         try:
-            forgotten = store.forget(mid)
+            forgotten = client.forget(mid)
         except AttributeError:
             return f"forget(id={mid}) unsupported by this core build"
         if forgotten:
@@ -237,19 +258,14 @@ class MCPServer:
         if not subject or not predicate:
             return "timeline requires subject and predicate"
         client = self._client(str(args.get("container", "")))
-        proj = client.projection(subject, predicate)
-        if proj is None:
-            return f"no history for {subject}/{predicate}"
-        # One bounded recall, then keep the version chain newest-first.
-        report = client.recall(f"{subject} {predicate}", top_k=32)
-        chain = [h for h in report.hits
-                 if h.subject == subject and h.predicate == predicate]
-        chain.sort(key=lambda h: (h.valid_from, h.cell_id), reverse=True)
+        chain = client.timeline(subject, predicate)
         if not chain:
             return f"no history for {subject}/{predicate}"
-        lines = [f"{subject}/{predicate} ({proj.version_count} versions):"]
+        proj = client.projection(subject, predicate)
+        active_id = proj.active_cell if proj else 0
+        lines = [f"{subject}/{predicate} ({len(chain)} versions):"]
         for h in chain[:16]:
-            tag = "current" if h.cell_id == proj.active_cell else "past"
+            tag = "current" if h.cell_id == active_id else "past"
             lines.append(f"- [{h.cell_id} | {tag}] {h.text}")
         return "\n".join(lines)
 
@@ -326,8 +342,23 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="ContextMemory MCP server (stdio)")
     parser.add_argument("--container", default="brain")
+    parser.add_argument("--offline", action="store_true",
+                        help="force deterministic zero-model mode")
+    parser.add_argument("--model", default=None,
+                        help="override chat/extraction model")
+    parser.add_argument("--embed-model", default=None,
+                        help="override embedding model")
+    parser.add_argument("--url", default=None,
+                        help="override Ollama/OpenAI base URL")
     args = parser.parse_args(argv)
-    MCPServer(container=args.container).serve_stdio()
+    MCPServer(
+        container=args.container,
+        auto_connect=not args.offline,
+        offline=args.offline,
+        model=args.model,
+        embed_model=args.embed_model,
+        base_url=args.url,
+    ).serve_stdio()
     return 0
 
 

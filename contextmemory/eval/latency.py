@@ -27,7 +27,13 @@ from .protocol import MemorySystem, Session, Turn
 class NullReader:
     """Returns instantly, isolating the system's own deterministic cost."""
 
-    def complete(self, messages: list[dict[str, str]], temperature: float = 0.0) -> str:
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        json_mode: bool = False,
+    ) -> str:
         return ""
 
 

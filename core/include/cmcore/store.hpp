@@ -89,6 +89,16 @@ struct SearchResult {
     bool projection_hit = false;  // selected from a state projection
 };
 
+struct SpanResult {
+    uint64_t span_id = 0;
+    uint64_t episode_id = 0;
+    uint64_t session_id = 0;
+    std::string role;
+    std::string text;
+    float score = 0.0f;
+    Timestamp observed_at = 0;
+};
+
 struct EvidenceItem {
     SearchResult cell;
     bool covers_current = false;
@@ -150,6 +160,9 @@ public:
     // --- read path ----------------------------------------------------------
     std::vector<SearchResult> search(const QueryPlan& plan,
                                      std::span<const float> query_vec) const;
+    std::vector<SpanResult> search_spans(const QueryPlan& plan,
+                                         std::span<const float> query_vec,
+                                         size_t top_k = 6) const;
     EvidencePack pack(const std::vector<SearchResult>& ranked,
                       const QueryPlan& plan) const;
 
@@ -158,6 +171,8 @@ public:
     // --- low-level ops (tests / callers that bypass reconcile) -------------
     uint64_t create_cell(const MemoryCell& cell);
     void add_embedding(uint64_t cell_id, std::span<const float> vec);
+    void add_span_embedding(uint64_t span_id, std::span<const float> vec);
+    std::vector<SpanResult> episode_spans(uint64_t episode_id) const;
     void link(EdgeType type, uint64_t from, uint64_t to, Timestamp at);
 
     // --- forgetting ---------------------------------------------------------
@@ -174,20 +189,39 @@ public:
     // such pointers). Copy what you need; never retain across mutations.
     const MemoryCell* cell(uint64_t id) const;
     const Episode* episode(uint64_t id) const;
+    std::vector<SearchResult> list_cells(size_t limit = 500,
+                                         bool include_inactive = false) const;
+    std::vector<Edge> list_edges(size_t limit = 2000) const;
+    std::vector<SearchResult> timeline(const std::string& subject,
+                                       const std::string& predicate) const;
+    std::vector<std::pair<uint64_t, float>> similar_cells(
+        std::span<const float> query_vec, size_t top_k = 5) const;
     size_t cell_count() const { return cells_.size(); }
     size_t edge_count() const { return edges_.size(); }
     size_t entity_count() const { return entities_.size(); }
     size_t episode_count() const { return episodes_.size(); }
+    size_t span_count() const { return spans_.size(); }
     size_t projection_count() const { return projections_.size(); }
+    size_t memory_bytes() const;
+    size_t vector_memory_bytes() const;
+    std::string simd_backend() const;
     uint64_t container() const { return container_; }
 
     // --- persistence --------------------------------------------------------
     void save(const std::string& path) const;
+    // O(delta) append-only WAL flush. Automatically delegates to full atomic
+    // save() when an existing record was mutated in-place (supersede/forget/
+    // projection update/vector overwrite), when the journal does not exist,
+    // or after 64 incremental appends to keep journals compact on edge flash.
+    void save_incremental(const std::string& path) const;
     void load(const std::string& path);
 
 private:
     uint64_t next_id();
+    void mark_persisted_clean() const;
     void add_edge(EdgeType type, uint64_t from, uint64_t to, Timestamp at);
+    void chunk_and_index_episode(const Episode& ep);
+    void index_span(const EpisodeSpan& sp);
     void index_cell(const MemoryCell& c);
     void unindex_cell(uint64_t cell_id);
     void update_projection(const MemoryCell& c);
@@ -209,20 +243,40 @@ private:
     std::vector<Edge> edges_;
     std::vector<Entity> entities_;
     std::vector<Episode> episodes_;
+    std::vector<EpisodeSpan> spans_;
     // key: subject + '\x1f' + predicate -> projection
     std::vector<StateProjection> projections_;
     std::unordered_map<uint64_t, std::vector<uint64_t>> entity_to_cells_;
     std::unordered_map<std::string, std::vector<uint64_t>> tag_to_cells_;
     std::unordered_map<std::string, uint64_t> content_hash_to_cell_;
-    // Fast paths: O(1) cell lookup (was linear scan) and O(1) entity
-    // resolution (was linear scan with per-entity lowercase alloc).
+    // Fast paths: O(1) cell lookup, O(1) entity resolution, O(1) projection
+    // lookup, and O(degree) graph edge adjacency.
     std::unordered_map<uint64_t, size_t> id_to_index_;
+    std::unordered_map<uint64_t, size_t> span_id_to_index_;
+    std::unordered_map<uint64_t, std::vector<uint64_t>> episode_to_spans_;
     std::unordered_map<std::string, uint64_t> entity_name_to_id_;
     std::unordered_map<uint64_t, std::string> entity_id_to_name_;
+    std::unordered_map<std::string, size_t> proj_index_;
+    std::unordered_map<uint64_t, std::vector<size_t>> edge_adj_;
     uint64_t id_counter_ = 1;
 
     Bm25Index bm25_;
     VectorIndex vectors_;
+    Bm25Index span_bm25_;
+    VectorIndex span_vectors_;
+
+    // High-water marks for O(delta) incremental WAL persistence.
+    mutable std::string persisted_path_;
+    mutable size_t persisted_episodes_ = 0;
+    mutable size_t persisted_cells_ = 0;
+    mutable size_t persisted_projs_ = 0;
+    mutable size_t persisted_edges_ = 0;
+    mutable size_t persisted_entities_ = 0;
+    mutable size_t persisted_spans_ = 0;
+    mutable size_t persisted_cell_vecs_ = 0;
+    mutable size_t persisted_span_vecs_ = 0;
+    mutable uint32_t incremental_appends_ = 0;
+    mutable bool dirty_full_rewrite_ = true;
 
     // Thread safety: all public Store methods take this lock. The engine is
     // correct under concurrent readers and single-writer + multi-reader use

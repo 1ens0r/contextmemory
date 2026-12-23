@@ -28,11 +28,19 @@ from pathlib import Path
 
 import httpx
 
-from contextmemory.engine.embedder import DeterministicHashEmbedder
-from contextmemory.engine.extractor import LLMExtractor
+from contextmemory.config import AppConfig
+from contextmemory.config import journal_path as _journal_path
+from contextmemory.engine.embedder import (
+    DeterministicHashEmbedder,
+    auto_embedder,
+    detect_ollama_embed_model,
+)
+from contextmemory.engine.extractor import LLMExtractor, NullExtractor
 from contextmemory.eval import (
     CoreMemorySystem,
+    EdgeMemorySystem,
     FullHistorySystem,
+    HybridRagSystem,
     MemorySystem,
     OpenAICompatClient,
     RecencyWindowSystem,
@@ -49,10 +57,16 @@ _SYSTEMS: dict[str, Callable[[OpenAICompatClient], MemorySystem]] = {
     "full-history": lambda reader: FullHistorySystem(reader),
     "recency-2": lambda reader: RecencyWindowSystem(reader, window=2),
     "recency-10": lambda reader: RecencyWindowSystem(reader, window=10),
+    "hybrid-rag": lambda reader: HybridRagSystem(
+        reader, embedder=auto_embedder()
+    ),
+    "contextmemory-edge": lambda reader: EdgeMemorySystem(
+        reader, embedder=auto_embedder()
+    ),
     "contextmemory": lambda reader: CoreMemorySystem(
         reader,
         extractor=LLMExtractor(reader),
-        embedder=DeterministicHashEmbedder(),
+        embedder=auto_embedder(),
     ),
     "supermemory": lambda reader: _supermemory_system(reader),
 }
@@ -204,15 +218,31 @@ def _cmd_dims(args: argparse.Namespace) -> int:
     )
     _preflight_reader(reader, args.reader_model, args.reader_api_base)
     extract_model = getattr(args, "extract_model", None)
-    if (args.system == "contextmemory" and extract_model
-            and extract_model != args.reader_model):
-        # Same write-path model for both write paths (fairness): our
-        # extractor runs the shared extraction model, not the small reader.
-        xreader = make_reader(
-            args.reader_api_base, args.reader_api_key, extract_model)
-        factory = lambda: CoreMemorySystem(  # noqa: E731
-            reader, extractor=LLMExtractor(xreader),
-            embedder=DeterministicHashEmbedder(), container_tag="dims")
+    embed_model = getattr(args, "embed_model", None) or ""
+    if args.system == "contextmemory":
+        emb = auto_embedder(
+            args.reader_api_base, args.reader_api_key, embed_model
+        )
+        if extract_model and extract_model != args.reader_model:
+            # Same write-path model for both write paths (fairness): our
+            # extractor runs the shared extraction model, not the small reader.
+            xreader = make_reader(
+                args.reader_api_base, args.reader_api_key, extract_model
+            )
+            factory = lambda: CoreMemorySystem(  # noqa: E731
+                reader, extractor=LLMExtractor(xreader),
+                embedder=emb, container_tag="dims")
+        else:
+            factory = lambda: CoreMemorySystem(  # noqa: E731
+                reader, extractor=LLMExtractor(reader),
+                embedder=emb, container_tag="dims")
+    elif args.system == "contextmemory-edge":
+        emb = auto_embedder(
+            args.reader_api_base, args.reader_api_key, embed_model
+        )
+        factory = lambda: EdgeMemorySystem(  # noqa: E731
+            reader, embedder=emb, container_tag="dims-edge"
+        )
     else:
         factory = lambda: _SYSTEMS[args.system](reader)  # noqa: E731
     reports = run_dimensions(default_scenarios(), factory)
@@ -234,7 +264,24 @@ def _cmd_dims(args: argparse.Namespace) -> int:
 
 
 def _cmd_bench(args: argparse.Namespace) -> int:
-    factory = lambda: _SYSTEMS[args.system](NullReader())  # noqa: E731
+    # Deterministic core micro-benchmark: explicitly use NullExtractor +
+    # DeterministicHashEmbedder (never LLMExtractor(NullReader()) falling back
+    # silently on TypeError).
+    if args.system == "contextmemory":
+        factory = lambda: CoreMemorySystem(  # noqa: E731
+            NullReader(),
+            extractor=NullExtractor(),
+            embedder=DeterministicHashEmbedder(),
+            container_tag="bench",
+        )
+    elif args.system == "contextmemory-edge":
+        factory = lambda: EdgeMemorySystem(  # noqa: E731
+            NullReader(),
+            embedder=DeterministicHashEmbedder(),
+            container_tag="bench-edge",
+        )
+    else:
+        factory = lambda: _SYSTEMS[args.system](NullReader())  # noqa: E731
     report = bench_latency(
         factory,
         n_sessions=args.sessions,
@@ -242,6 +289,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         seed=args.seed,
     )
     print(f"system:        {args.system}")
+    print("mode:          deterministic core (no LLM extraction)")
     print(f"workload:      {report.n_sessions} sessions, {report.n_probes} probes")
     print(report.summary())
     return 0
@@ -264,13 +312,19 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 def _cmd_ask(args: argparse.Namespace) -> int:
     from contextmemory.api import MemoryClient
 
-    # NOTE: no demo seeding here. Earlier versions reconciled demo cells into
-    # the user's real journal on every `ask`, polluting production memory
-    # with fixture data. Ask queries what is already stored.
-    client = MemoryClient(args.container, embedder=None)
-    reader = make_reader(
-        args.reader_api_base, args.reader_api_key, args.reader_model
+    cfg = AppConfig.load()
+    container = args.container or cfg.container or "brain"
+    base_url = args.reader_api_base or cfg.base_url
+    api_key = args.reader_api_key or cfg.api_key or "EMPTY"
+    model = args.reader_model or cfg.model
+    client = MemoryClient.connect(
+        container,
+        model=model or None,
+        base_url=base_url,
+        api_key=api_key,
+        offline=getattr(args, "offline", False),
     )
+    reader = make_reader(base_url, api_key, model)
     answer, report = client.ask(args.question, reader, question_date=None)
     print(f"question: {args.question}")
     print(f"route:    {report.time_mode_name}")
@@ -283,7 +337,10 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
     from contextmemory.api import MemoryClient
     from contextmemory.eval.protocol import Session, Turn
 
-    client = MemoryClient(args.container, embedder=None)
+    cfg = AppConfig.load()
+    container = args.container or cfg.container or "brain"
+    offline = getattr(args, "offline", False)
+    client = MemoryClient.connect(container, offline=offline)
     turns = []
     for part in args.turn:
         if ":" not in part:
@@ -349,16 +406,131 @@ def _launch_web_observatory() -> None:
 def _cmd_setup(args: argparse.Namespace) -> int:
     from contextmemory.setup import run_setup, show_config
 
-    if args.show:
+    if getattr(args, "show", False):
         return show_config()
-    return run_setup()
+    return run_setup(
+        auto=getattr(args, "auto", False),
+        edge=getattr(args, "edge", False),
+    )
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    """Read-only environment & plug-and-play health check."""
+    import tempfile
+
+    from contextmemory.integrations import mcp_config_snippet
+
+    cfg = AppConfig.load()
+    ok_all = True
+    print("ContextMemory doctor\n")
+
+    # Python
+    vi = sys.version_info
+    py_ver = f"{vi.major}.{vi.minor}.{vi.micro}"
+    py_ok = sys.version_info >= (3, 11)
+    ok_all &= py_ok
+    print(f"  [{'OK  ' if py_ok else 'FAIL'}] Python {py_ver} (need >= 3.11)")
+
+    # C++ core
+    try:
+        from contextmemory._core import Store as _S
+
+        _probe_store = _S("doctor")
+        print(
+            f"  [OK  ] C++ ETMC core (_core) loaded "
+            f"(SIMD: {_probe_store.simd_backend})"
+        )
+    except Exception as exc:
+        ok_all = False
+        print(f"  [FAIL] C++ ETMC core (_core) missing: {exc}")
+
+    # Config
+    print(
+        f"  [OK  ] Config: container={cfg.container!r} "
+        f"mode={cfg.mode or 'auto'} "
+        f"provider={cfg.provider or 'auto'} "
+        f"model={cfg.model or 'auto'} "
+        f"embed_model={cfg.embed_model or 'auto'}"
+    )
+
+    # Journal dir writable
+    jdir = _journal_path(cfg.container or "brain").parent
+    try:
+        jdir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=jdir, delete=True):
+            pass
+        print(f"  [OK  ] Journal dir writable: {jdir}")
+    except OSError as exc:
+        ok_all = False
+        print(f"  [FAIL] Journal dir not writable ({jdir}): {exc}")
+
+    # Ollama probe
+    base_url = (cfg.base_url or "http://localhost:11434").rstrip("/")
+    try:
+        resp = httpx.get(f"{base_url}/api/tags", timeout=1.5)
+        if resp.status_code == 200:
+            models = [m.get("name", "") for m in (resp.json().get("models") or [])]
+            embed = detect_ollama_embed_model(base_url)
+            print(f"  [OK  ] Ollama reachable at {base_url} ({len(models)} models)")
+            if embed:
+                print(f"  [OK  ] Embedding model detected: {embed}")
+            else:
+                print("  [WARN] No embedding model installed "
+                      "(pull one: ollama pull bge-base-en-v1.5)")
+        else:
+            print(f"  [WARN] Ollama returned HTTP {resp.status_code} at {base_url}")
+    except (httpx.HTTPError, OSError):
+        print(f"  [WARN] Ollama not reachable at {base_url} "
+              "(offline lexical mode still works)")
+
+    if getattr(args, "mcp_config", False):
+        print("\nMCP client config:")
+        print(json.dumps(mcp_config_snippet(cfg.container or "brain"), indent=2))
+    print("\nStatus:", "READY" if ok_all else "ISSUES FOUND")
+    return 0 if ok_all else 1
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """Run the HTTP API & Observatory server in the foreground."""
+    from contextmemory.server.app import (
+        RequestHandler,
+        ThreadedHTTPServer,
+        configure_server,
+    )
+
+    configure_server(
+        auto_connect=not args.offline,
+        offline=args.offline,
+        api_key=args.api_key or "",
+        model=args.model,
+        embed_model=args.embed_model,
+        base_url=args.url,
+    )
+    server = ThreadedHTTPServer((args.host, args.port), RequestHandler)
+    print(f"ContextMemory HTTP server listening on http://{args.host}:{args.port}")
+    print(f"  mode:    {'offline' if args.offline else 'auto-connect'}")
+    print(f"  openapi: http://{args.host}:{args.port}/v1/openapi.json")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+    finally:
+        server.server_close()
+    return 0
 
 
 def _cmd_recall(args: argparse.Namespace) -> int:
     """Print ranked memory hits as JSON (agent/shell read path)."""
     from contextmemory.api import MemoryClient
 
-    client = MemoryClient(args.container, embedder=None)
+    cfg = AppConfig.load()
+    container = args.container or cfg.container or "brain"
+    offline = getattr(args, "offline", False)
+    client = (
+        MemoryClient(container, embedder=None)
+        if offline
+        else MemoryClient.connect(container, offline=False)
+    )
     report = client.recall(args.query, top_k=args.top_k,
                            token_budget=args.budget)
     if args.json:
@@ -386,7 +558,9 @@ def _cmd_recall(args: argparse.Namespace) -> int:
 def _cmd_profile(args: argparse.Namespace) -> int:
     from contextmemory.api import MemoryClient
 
-    client = MemoryClient(args.container, embedder=None)
+    cfg = AppConfig.load()
+    container = args.container or cfg.container or "brain"
+    client = MemoryClient(container, embedder=None)
     prof = client.profile()
     print("static (durable):")
     for h in prof.static_facts[: args.top_k]:
@@ -400,7 +574,16 @@ def _cmd_profile(args: argparse.Namespace) -> int:
 def _cmd_mcp(args: argparse.Namespace) -> int:
     from contextmemory.mcp import main as mcp_main
 
-    return mcp_main(["--container", args.container])
+    mcp_argv = ["--container", args.container]
+    if getattr(args, "offline", False):
+        mcp_argv.append("--offline")
+    if getattr(args, "model", None):
+        mcp_argv.extend(["--model", args.model])
+    if getattr(args, "embed_model", None):
+        mcp_argv.extend(["--embed-model", args.embed_model])
+    if getattr(args, "url", None):
+        mcp_argv.extend(["--url", args.url])
+    return mcp_main(mcp_argv)
 
 
 def _cmd_chat(args: argparse.Namespace) -> int:
@@ -550,6 +733,8 @@ def main(argv: list[str] | None = None) -> int:
     p_dims.add_argument("--extract-model", default=None,
                         help="write-path model for contextmemory's extraction "
                              "(default: the reader model)")
+    p_dims.add_argument("--embed-model", default=None,
+                        help="embedding model for contextmemory (default: auto)")
     p_dims.set_defaults(func=_cmd_dims)
 
     p_bench = sub.add_parser(
@@ -595,12 +780,19 @@ def main(argv: list[str] | None = None) -> int:
     p_ingest.add_argument("--container", default="brain")
     p_ingest.add_argument("--session-id", default="s1")
     p_ingest.add_argument("--turn", action="append", required=True)
+    p_ingest.add_argument("--offline", action="store_true",
+                          help="skip LLM extraction & embeddings")
     p_ingest.set_defaults(func=_cmd_ingest)
 
     p_mcp = sub.add_parser(
         "mcp", help="run the MCP server (stdio) for AI tool bridges"
     )
     p_mcp.add_argument("--container", default="brain")
+    p_mcp.add_argument("--offline", action="store_true",
+                       help="force deterministic zero-model mode")
+    p_mcp.add_argument("--model", default=None)
+    p_mcp.add_argument("--embed-model", default=None)
+    p_mcp.add_argument("--url", default=None)
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_setup = sub.add_parser(
@@ -609,7 +801,36 @@ def main(argv: list[str] | None = None) -> int:
     p_setup.add_argument(
         "--show", action="store_true", help="print current configuration"
     )
+    p_setup.add_argument(
+        "--auto", action="store_true",
+        help="auto-detect Ollama models and configure non-interactively",
+    )
+    p_setup.add_argument(
+        "--edge", action="store_true",
+        help="configure zero-LLM Edge AI CPU-only mode (EdgeExtractor + SQ8 SIMD)",
+    )
     p_setup.set_defaults(func=_cmd_setup)
+
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="read-only health check for Python, C++ core, Ollama, and journals",
+    )
+    p_doctor.add_argument("--mcp-config", action="store_true",
+                          help="print copy-pasteable MCP JSON config")
+    p_doctor.set_defaults(func=_cmd_doctor)
+
+    p_serve = sub.add_parser(
+        "serve", help="run the HTTP API & Observatory server"
+    )
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8765)
+    p_serve.add_argument("--container", default="brain")
+    p_serve.add_argument("--api-key", default=None)
+    p_serve.add_argument("--offline", action="store_true")
+    p_serve.add_argument("--model", default=None)
+    p_serve.add_argument("--embed-model", default=None)
+    p_serve.add_argument("--url", default=None)
+    p_serve.set_defaults(func=_cmd_serve)
 
     p_recall = sub.add_parser(
         "recall", help="retrieve ranked memories for a query (no model)"
@@ -618,6 +839,7 @@ def main(argv: list[str] | None = None) -> int:
     p_recall.add_argument("--container", default="brain")
     p_recall.add_argument("--top-k", type=int, default=8)
     p_recall.add_argument("--budget", type=int, default=512)
+    p_recall.add_argument("--offline", action="store_true")
     p_recall.add_argument("--json", action="store_true",
                           help="machine-readable output")
     p_recall.set_defaults(func=_cmd_recall)

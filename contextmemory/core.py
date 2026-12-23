@@ -137,6 +137,19 @@ class SearchHit:
 
 
 @dataclass(frozen=True)
+class SpanHit:
+    """A retrieved verbatim episode chunk (dual-granularity Tier 2)."""
+
+    span_id: int
+    episode_id: int
+    session_id: int
+    role: str
+    text: str
+    score: float
+    observed_at: int
+
+
+@dataclass(frozen=True)
 class QueryPlan:
     """A compiled, bounded retrieval plan."""
 
@@ -217,6 +230,18 @@ def _hit_from_dict(d: dict[str, Any]) -> SearchHit:
         source_ref=d.get("source_ref", ""),
         tags=list(d.get("tags", [])),
         projection_hit=bool(d.get("projection_hit", False)),
+    )
+
+
+def _span_from_dict(d: dict[str, Any]) -> SpanHit:
+    return SpanHit(
+        span_id=int(d["span_id"]),
+        episode_id=int(d["episode_id"]),
+        session_id=int(d["session_id"]),
+        role=str(d["role"]),
+        text=str(d["text"]),
+        score=float(d["score"]),
+        observed_at=int(d["observed_at"]),
     )
 
 
@@ -305,6 +330,53 @@ class MemoryStore:
 
     def add_embedding(self, cell_id: int, vector: list[float]) -> None:
         self._store.add_embedding(cell_id, vector)
+
+    def add_span_embedding(self, span_id: int, vector: list[float]) -> None:
+        self._store.add_span_embedding(span_id, vector)
+
+    def episode_spans(self, episode_id: int) -> list[SpanHit]:
+        return [_span_from_dict(d) for d in self._store.episode_spans(episode_id)]
+
+    def search_spans(
+        self,
+        plan: QueryPlan,
+        query_vec: list[float] | None = None,
+        *,
+        top_k: int = 6,
+    ) -> list[SpanHit]:
+        raw = self._store.search_spans(
+            plan.text,
+            plan.time_mode,
+            plan.time_start,
+            plan.time_end,
+            plan.candidate_cap,
+            plan.subject_hint,
+            plan.predicate_hint,
+            list(query_vec or []),
+            top_k,
+        )
+        return [_span_from_dict(d) for d in raw]
+
+    def link(self, edge_type: int, from_id: int, to_id: int,
+             at: int = 0) -> None:
+        self._store.link(edge_type, from_id, to_id, at)
+
+    def list_cells(self, limit: int = 500,
+                   include_inactive: bool = False) -> list[SearchHit]:
+        return [_hit_from_dict(d)
+                for d in self._store.list_cells(limit, include_inactive)]
+
+    def list_edges(self, limit: int = 2000) -> list[dict[str, Any]]:
+        return [dict(e) for e in self._store.list_edges(limit)]
+
+    def timeline(self, subject: str, predicate: str) -> list[SearchHit]:
+        return [_hit_from_dict(d)
+                for d in self._store.timeline(subject, predicate)]
+
+    def similar_cells(self, vector: list[float],
+                      top_k: int = 5) -> list[tuple[int, float]]:
+        return [(int(d["cell_id"]), float(d["similarity"]))
+                for d in self._store.similar_cells(vector, top_k)]
 
     # --- query compilation --------------------------------------------------
 
@@ -398,6 +470,9 @@ class MemoryStore:
     def save(self, path: str) -> None:
         self._store.save(path)
 
+    def save_incremental(self, path: str) -> None:
+        self._store.save_incremental(path)
+
     def load(self, path: str) -> None:
         self._store.load(path)
 
@@ -420,5 +495,21 @@ class MemoryStore:
         return self._store.episode_count
 
     @property
+    def span_count(self) -> int:
+        return self._store.span_count
+
+    @property
     def projection_count(self) -> int:
         return self._store.projection_count
+
+    @property
+    def memory_bytes(self) -> int:
+        return int(self._store.memory_bytes)
+
+    @property
+    def vector_memory_bytes(self) -> int:
+        return int(self._store.vector_memory_bytes)
+
+    @property
+    def simd_backend(self) -> str:
+        return str(self._store.simd_backend)

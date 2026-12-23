@@ -34,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from contextmemory.engine.embedder import DeterministicHashEmbedder
+from contextmemory.engine.embedder import auto_embedder
 from contextmemory.engine.extractor import LLMExtractor
 from contextmemory.engine.ollama import OllamaChatClient
 from contextmemory.eval.data import load_longmemeval
@@ -48,7 +48,9 @@ from contextmemory.eval.scoring import (
 )
 from contextmemory.eval.systems import (
     CoreMemorySystem,
+    EdgeMemorySystem,
     FullHistorySystem,
+    HybridRagSystem,
     RecencyCharsSystem,
     RecencyWindowSystem,
 )
@@ -80,12 +82,23 @@ def make_third_party(name: str, reader, container_tag: str):
 # Explicit lineup resolution. Unknown names exit LOUDLY: the old code
 # silently mapped any typo to a recency baseline, which could print a
 # misleading system label next to recency numbers. No silent fallbacks.
-BASELINES = {"full-history", "recency", "recency-2", "recency-8k"}
+BASELINES = {"full-history", "hybrid-rag", "recency", "recency-2", "recency-8k"}
 
 
-def resolve_baseline(name: str, reader, *, chars: bool):
+def resolve_baseline(
+    name: str,
+    reader,
+    *,
+    chars: bool,
+    embed_model: str = "",
+    base_url: str = BASE_URL,
+):
     if name == "full-history":
         return FullHistorySystem(reader)
+    if name == "hybrid-rag":
+        return HybridRagSystem(
+            reader, embedder=auto_embedder(base_url, model=embed_model)
+        )
     if name in ("recency", "recency-8k"):
         return RecencyCharsSystem(reader, max_chars=8000)
     if name == "recency-2":
@@ -93,6 +106,36 @@ def resolve_baseline(name: str, reader, *, chars: bool):
     raise SystemExit(
         f"unknown system {name!r} "
         f"(known: contextmemory, supermemory, {sorted(BASELINES)})")
+
+
+def parse_locomo_datetime(raw: str | None, index: int) -> datetime:
+    """Parse LoCoMo date strings like ``1:56 pm on 8 May, 2023``."""
+    fallback = datetime(2023, 5, 1) + timedelta(days=index * 7)
+    if not raw:
+        return fallback
+    s = re.sub(r"\s+", " ", raw.strip().replace(",", ""))
+    m = re.match(
+        r"^(\d{1,2}):(\d{2})\s*(am|pm)\s+on\s+(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$",
+        s,
+        re.IGNORECASE,
+    )
+    if m:
+        hh, mm, ampm, day_s, mon_s, yr_s = m.groups()
+        hour = int(hh) % 12
+        if ampm.lower() == "pm":
+            hour += 12
+        for fmt in ("%d %B %Y", "%d %b %Y"):
+            try:
+                d = datetime.strptime(f"{int(day_s):02d} {mon_s} {yr_s}", fmt)
+                return d.replace(hour=hour, minute=int(mm))
+            except ValueError:
+                continue
+    for fmt in ("%d %B %Y", "%d %b %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return fallback
 
 # --- official BEAM unified judge prompt (replicated from the BEAM repo's
 # src/prompts.py; only the model is substituted: qwen2.5:1.5b for GPT). ---
@@ -236,9 +279,28 @@ def load_beam_convo(bucket_file: str, idx: int):
     return sessions, probes, qdate, str(row["conversation_id"])
 
 
-def make_reader(num_ctx: int = 2048) -> OllamaChatClient:
-    r = OllamaChatClient(BASE_URL, MODEL, timeout=300.0, max_tokens=256,
-                         num_ctx=num_ctx)
+def make_reader(
+    num_ctx: int = 2048,
+    model: str | None = None,
+    *,
+    base_url: str | None = None,
+    think: bool = False,
+) -> OllamaChatClient:
+    m = model or MODEL
+    ml = m.lower()
+    max_toks = (
+        1024
+        if any(tag in ml for tag in ("gemma4", "qwen3.5", "qwen3"))
+        else 256
+    )
+    r = OllamaChatClient(
+        base_url or BASE_URL,
+        m,
+        timeout=300.0,
+        max_tokens=max_toks,
+        num_ctx=num_ctx,
+        think=think,
+    )
     r.warm()
     return r
 
@@ -304,8 +366,16 @@ def cmd_beam(args: argparse.Namespace) -> int:
                 sys_obj = CoreMemorySystem(
                     reader, extractor=LLMExtractor(
                         make_extractor(getattr(args, "extract_model", None))),
-                    embedder=DeterministicHashEmbedder(),
+                    embedder=auto_embedder(
+                        BASE_URL, model=getattr(args, "embed_model", None) or ""),
                     container_tag=f"beam-{cid}",
+                )
+            elif name == "contextmemory-edge":
+                sys_obj = EdgeMemorySystem(
+                    reader,
+                    embedder=auto_embedder(
+                        BASE_URL, model=getattr(args, "embed_model", None) or ""),
+                    container_tag=f"edge-beam-{cid}",
                 )
             elif name == "supermemory":
                 sys_obj = make_third_party(name, reader, f"sm-beam-{cid}")
@@ -358,21 +428,39 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
     subset = subset[: args.n]
     print(f"{len(subset)} instances", flush=True)
 
-    reader = make_reader(num_ctx=8192)
-    _preflight(reader)
+    rmodel = getattr(args, "reader_model", None) or MODEL
+    rbase = getattr(args, "reader_base_url", None) or BASE_URL
+    jbase = getattr(args, "judge_base_url", None) or BASE_URL
+    use_think = bool(getattr(args, "think", False))
+    reader = make_reader(num_ctx=8192, model=rmodel, base_url=rbase, think=use_think)
+    _preflight(reader, model=rmodel, base_url=rbase)
+    jmodel = getattr(args, "judge_model", None)
+    judge_client = (
+        make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
+        if (args.judge and jmodel and (jmodel != rmodel or jbase != rbase))
+        else reader
+    )
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = RESULTS / f"longmemeval_{ts}.json"
+    emodel = getattr(args, "embed_model", None) or ""
 
     def factory(name: str):
         if name == "contextmemory":
             return CoreMemorySystem(
                 reader, extractor=LLMExtractor(
-                    make_extractor(getattr(args, "extract_model", None))),
-                embedder=DeterministicHashEmbedder(),
+                    make_extractor(getattr(args, "extract_model", None) or rmodel)),
+                embedder=auto_embedder(rbase, model=emodel),
                 container_tag="eval-official")
+        if name == "contextmemory-edge":
+            return EdgeMemorySystem(
+                reader,
+                embedder=auto_embedder(rbase, model=emodel),
+                container_tag="eval-edge")
         if name == "supermemory":
             return make_third_party(name, reader, "sm-eval-official")
-        return resolve_baseline(name, reader, chars=False)
+        return resolve_baseline(
+            name, reader, chars=False, embed_model=emodel, base_url=rbase
+        )
 
     report: dict = {}
     for name in args.systems:
@@ -388,13 +476,15 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
                             "answer_s": round(r.timing.answer_s, 2)})
         det = score_deterministic(results)
         entry: dict = {
+            "reader_model": rmodel,
+            "judge_model": (jmodel or rmodel) if args.judge else None,
             "det_overall": round(det.overall, 4),
             "det_per_type": {k: round(v, 4) for k, v in det.per_type.items()},
             "answer_s": round(sum(r.timing.answer_s for r in results), 1),
             "ingest_s": round(sum(r.timing.ingest_s for r in results), 1),
         }
         if args.judge:
-            judged, labeled = judge_results(results, reader)
+            judged, labeled = judge_results(results, judge_client)
             entry["judge_overall"] = round(judged.overall, 4)
             entry["judge_per_type"] = {
                 k: round(v, 4) for k, v in judged.per_type.items()}
@@ -410,20 +500,37 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=1)
     print(f"wrote {out}")
+    if judge_client is not reader:
+        judge_client.close()
     reader.close()
     return 0
 
 
 def cmd_locomo(args: argparse.Namespace) -> int:
-    with open("benchmarks/memorybench/data/benchmarks/locomo/"
-              "locomo10.json", encoding="utf-8") as fh:
+    locomo_path = Path("benchmarks/data/locomo10.json")
+    if not locomo_path.exists():
+        locomo_path = Path(
+            "benchmarks/memorybench/data/benchmarks/locomo/locomo10.json"
+        )
+    with open(locomo_path, encoding="utf-8") as fh:
         data = json.load(fh)
+    rmodel = getattr(args, "reader_model", None) or MODEL
+    rbase = getattr(args, "reader_base_url", None) or BASE_URL
+    jbase = getattr(args, "judge_base_url", None) or BASE_URL
+    use_think = bool(getattr(args, "think", False))
     # num_ctx 12K so the full-history baseline sees the whole ~9K-token convo.
-    reader = make_reader(num_ctx=12288)
-    _preflight(reader)
+    reader = make_reader(num_ctx=12288, model=rmodel, base_url=rbase, think=use_think)
+    _preflight(reader, model=rmodel, base_url=rbase)
+    jmodel = getattr(args, "judge_model", None)
+    judge_client = (
+        make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
+        if jmodel
+        else None
+    )
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = RESULTS / f"locomo_{ts}.jsonl"
     summary: dict = {}
+    emodel = getattr(args, "embed_model", None) or ""
 
     for ci in args.convos:
         try:
@@ -441,52 +548,116 @@ def cmd_locomo(args: argparse.Namespace) -> int:
             if m and isinstance(conv[k], list))
         sessions = [
             Session(
-                session_id=f"locomo{ci}-s{n}", timestamp=datetime(2023, 5, 1),
+                session_id=f"locomo{ci}-s{n}",
+                timestamp=parse_locomo_datetime(conv.get(f"{k}_date_time"), n),
                 turns=[Turn(
                     role="user" if t["speaker"] == conv.get("speaker_a")
                     else "assistant",
                     content=f"{t['speaker']}: {t['text']}") for t in conv[k]])
             for n, k in keys
         ]
+        qdate = (
+            max(s.timestamp for s in sessions) + timedelta(days=1)
+            if sessions
+            else datetime(2023, 12, 1)
+        )
         for name in args.systems:
             if name == "contextmemory":
                 sys_obj = CoreMemorySystem(
                     reader, extractor=LLMExtractor(
-                        make_extractor(getattr(args, "extract_model", None))),
-                    embedder=DeterministicHashEmbedder(),
+                        make_extractor(getattr(args, "extract_model", None) or rmodel)),
+                    embedder=auto_embedder(rbase, model=emodel),
                     container_tag=f"locomo-{ci}")
+            elif name == "contextmemory-edge":
+                sys_obj = EdgeMemorySystem(
+                    reader,
+                    embedder=auto_embedder(rbase, model=emodel),
+                    container_tag=f"edge-locomo-{ci}")
             elif name == "supermemory":
                 sys_obj = make_third_party(name, reader, f"sm-locomo-{ci}")
             else:
-                sys_obj = resolve_baseline(name, reader, chars=False)
+                sys_obj = resolve_baseline(
+                    name, reader, chars=False, embed_model=emodel, base_url=rbase
+                )
             t0 = time.perf_counter()
             for s in sessions:
                 sys_obj.ingest(s)
             ingest_s = time.perf_counter() - t0
             correct, total = 0, 0
+            judged_ok = 0
+            cat_ok: dict[int, list[bool]] = {}
+            cat_j: dict[int, list[bool]] = {}
             for q in convo["qa"]:
-                hyp = sys_obj.answer(q["question"], datetime(2023, 6, 1))
+                cat = int(q.get("category") or 0)
+                hyp = sys_obj.answer(q["question"], qdate)
                 # Category 5 is adversarial: most items carry only an
                 # `adversarial_answer` (the plausible trap) and no gold
                 # answer — the correct behavior is abstention. Items with a
                 # gold `answer` are scored by containment.
-                if "answer" in q:
+                is_abs = "answer" not in q
+                if not is_abs:
                     ok = deterministic_match(hyp, str(q["answer"]))
                     gold = str(q["answer"])
                 else:
                     ok = is_abstention(hyp)
                     gold = f"<abstain; trap={q.get('adversarial_answer')}>"
+                j_ok = ok
+                if judge_client is not None:
+                    from contextmemory.eval.scoring import (
+                        _judge_yes,
+                        build_anscheck_prompt,
+                    )
+
+                    qtype = "temporal-reasoning" if cat == 2 else "multi-session"
+                    jp = build_anscheck_prompt(
+                        qtype,
+                        q["question"],
+                        str(q.get("adversarial_answer", "")) if is_abs else gold,
+                        hyp,
+                        is_abs,
+                    )
+                    try:
+                        j_ok = _judge_yes(
+                            judge_client.complete(
+                                [{"role": "user", "content": jp}], temperature=0.0
+                            )
+                        )
+                    except Exception:
+                        j_ok = ok
                 correct += ok
+                judged_ok += j_ok
                 total += 1
-                ckpt(out, {"convo": ci, "system": name, "cat": q.get("category"),
+                cat_ok.setdefault(cat, []).append(bool(ok))
+                cat_j.setdefault(cat, []).append(bool(j_ok))
+                ckpt(out, {"convo": ci, "system": name, "cat": cat,
                            "q": q["question"], "gold": gold,
-                           "hyp": hyp[:500], "ok": ok})
+                           "hyp": hyp[:500], "ok": ok,
+                           "judged": j_ok if judge_client else None})
             acc = correct / max(1, total)
-            summary[f"{ci}/{name}"] = f"{correct}/{total}={acc:.3f}"
-            print(f"  convo {ci} {name}: {correct}/{total}={acc:.3f} "
+            mh_vals = [v for k, vs in cat_ok.items() if k != 5 for v in vs]
+            adv_vals = cat_ok.get(5, [])
+            mh_acc = sum(mh_vals) / max(1, len(mh_vals))
+            adv_acc = sum(adv_vals) / max(1, len(adv_vals))
+            entry_str = (
+                f"det {correct}/{total}={acc:.3f} "
+                f"(qa {mh_acc:.3f}, adv {adv_acc:.3f})"
+            )
+            if judge_client is not None:
+                j_acc = judged_ok / max(1, total)
+                jmh_vals = [v for k, vs in cat_j.items() if k != 5 for v in vs]
+                jadv_vals = cat_j.get(5, [])
+                entry_str += (
+                    f" | judge {judged_ok}/{total}={j_acc:.3f} "
+                    f"(qa {sum(jmh_vals)/max(1,len(jmh_vals)):.3f}, "
+                    f"adv {sum(jadv_vals)/max(1,len(jadv_vals)):.3f})"
+                )
+            summary[f"{ci}/{name}"] = entry_str
+            print(f"  convo {ci} {name}: {entry_str} "
                   f"(ingest {ingest_s:.0f}s)", flush=True)
     print(json.dumps(summary, indent=1))
     print(f"checkpoint: {out}")
+    if judge_client is not None:
+        judge_client.close()
     reader.close()
     return 0
 
@@ -503,6 +674,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--extract-model", default=None,
                    help="write-path model for every contender's extraction "
                         "(default: the reader model)")
+    b.add_argument("--embed-model", default=None,
+                   help="embedding model for contextmemory (default: auto)")
     b.set_defaults(func=cmd_beam)
 
     lv = sub.add_parser("longmemeval", help="official oracle replay + judge")
@@ -510,18 +683,42 @@ def main(argv: list[str] | None = None) -> int:
     lv.add_argument("--systems", nargs="+",
                     default=["contextmemory", "full-history", "recency-2"])
     lv.add_argument("--judge", action="store_true")
+    lv.add_argument("--reader-model", default=None,
+                    help="reader model for ALL contenders (default: qwen2.5:1.5b)")
+    lv.add_argument("--reader-base-url", default=None,
+                    help="Ollama base URL for reader/embedder (default: localhost:11434)")
+    lv.add_argument("--judge-model", default=None,
+                    help="LLM judge model (default: reader model)")
+    lv.add_argument("--judge-base-url", default=None,
+                    help="Ollama base URL for judge (default: localhost:11434)")
+    lv.add_argument("--think", action="store_true",
+                    help="opt in to adaptive bounded thinking on supporting readers")
     lv.add_argument("--extract-model", default=None,
                     help="write-path model for every contender's extraction "
                          "(default: the reader model)")
+    lv.add_argument("--embed-model", default=None,
+                    help="embedding model for contextmemory (default: auto)")
     lv.set_defaults(func=cmd_longmemeval)
 
     m = sub.add_parser("locomo", help="official locomo10 full-QA replay")
     m.add_argument("--convos", nargs="+", type=int, default=[0, 1, 2])
     m.add_argument("--systems", nargs="+",
                    default=["contextmemory", "full-history", "recency-2"])
+    m.add_argument("--reader-model", default=None,
+                   help="reader model for ALL contenders (default: qwen2.5:1.5b)")
+    m.add_argument("--reader-base-url", default=None,
+                   help="Ollama base URL for reader/embedder (default: localhost:11434)")
+    m.add_argument("--judge-model", default=None,
+                   help="optional LLM judge model in addition to det containment")
+    m.add_argument("--judge-base-url", default=None,
+                   help="Ollama base URL for judge (default: localhost:11434)")
+    m.add_argument("--think", action="store_true",
+                   help="opt in to adaptive bounded thinking on supporting readers")
     m.add_argument("--extract-model", default=None,
                    help="write-path model for every contender's extraction "
                         "(default: the reader model)")
+    m.add_argument("--embed-model", default=None,
+                   help="embedding model for contextmemory (default: auto)")
     m.set_defaults(func=cmd_locomo)
 
     args = p.parse_args(argv)

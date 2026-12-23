@@ -12,6 +12,7 @@ types; Ollama defaults are local by design.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -43,9 +44,18 @@ def _data_dir() -> Path:
 
 
 def journal_path(container: str) -> Path:
-    """Path to the durable memory journal for a container tag."""
+    """Path to the durable memory journal for a container tag.
+
+    Clean tags (alphanumeric + ``._-``) keep their readable filename
+    (``brain.cm.bin``). Tags containing characters that must be sanitized
+    (e.g. ``user/1`` vs ``user_1``) append a short SHA-256 suffix so distinct
+    containers can never collide on the same journal file.
+    """
     tag = container or "default"
     safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in tag)
+    if safe != tag:
+        suffix = hashlib.sha256(tag.encode("utf-8")).hexdigest()[:8]
+        return _data_dir() / f"{safe}-{suffix}.cm.bin"
     return _data_dir() / f"{safe}.cm.bin"
 
 
@@ -70,10 +80,14 @@ class AppConfig:
 
     onboarded: bool = False
     building: str = DEFAULT_BUILDING
-    provider: str = ""            # "ollama" | "" (offline)
-    model: str = ""               # selected model name ("" = automatic)
+    provider: str = ""            # "ollama" | "openai" | "" (offline)
+    model: str = ""               # selected chat/reader model ("" = automatic)
+    extract_model: str = ""       # optional separate extraction model
+    embed_model: str = ""         # selected embedding model ("" = automatic)
     base_url: str = "http://localhost:11434"
+    api_key: str = ""             # optional API key for hosted endpoints
     strategy: str = "automatic"   # automatic | single | advanced
+    mode: str = "auto"            # auto | edge | llm | offline
     container: str = "brain"
 
     def resolve_building_label(self) -> str:
@@ -106,12 +120,18 @@ class AppConfig:
     def complete_onboarding(
         self, *, building: str, provider: str, model: str,
         base_url: str, container: str = "brain",
+        embed_model: str = "", extract_model: str = "", api_key: str = "",
+        mode: str = "auto",
     ) -> None:
         self.onboarded = True
         self.building = building
         self.provider = provider
         self.model = model
+        self.extract_model = extract_model
+        self.embed_model = embed_model
         self.base_url = base_url
+        self.api_key = api_key
+        self.mode = mode
         self.container = container
         self.save()
 

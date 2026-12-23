@@ -94,6 +94,18 @@ struct Episode {
     uint64_t content_hash = 0;  // exact dedup
 };
 
+// Lossless verbatim chunk of an Episode (Tier-2 dual-granularity index).
+struct EpisodeSpan {
+    uint64_t id = 0;
+    uint64_t container = 0;
+    uint64_t episode_id = 0;
+    uint64_t session_id = 0;
+    std::string role;
+    std::string text;
+    Timestamp observed_at = 0;
+    bool forgotten = false;
+};
+
 // --- retrieval unit ---------------------------------------------------------
 
 struct MemoryCell {

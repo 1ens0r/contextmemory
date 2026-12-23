@@ -32,18 +32,20 @@ optional (needed only for live-model answers; memory itself works offline).
 git clone https://github.com/RaghavapriyanSaravanapriyan/contextmemory.git
 cd contextmemory
 uv sync
-uv run contextmemory setup
+uv run contextmemory setup --auto      # zero-question Ollama + embed auto-config
+uv run contextmemory doctor --mcp-config
 ```
 
-`setup` is an interactive wizard: what you're building → provider
-(Ollama local / offline) → model (auto-detected from `ollama serve`) →
-memory container. Re-run anytime; existing values become defaults.
-`contextmemory setup --show` prints the current config.
+`setup --auto` detects your local Ollama server, picks the best chat/extraction
+and embedding model (`bge-base-en-v1.5`, `nomic-embed-text`, etc.), saves
+`config.json`, and prints a copy-pasteable MCP client config for Claude Code,
+Cursor, OpenCode, or Cline. Run `uv run contextmemory setup` for the interactive
+wizard or `uv run contextmemory setup --show` to inspect the active config.
 
 Verify the install:
 
 ```bash
-./scripts/verify.sh   # pytest + ruff (C++ suite: see below)
+./scripts/verify.sh   # C++ core tests + pytest + ruff
 ```
 
 Windows note: `verify.sh` needs Git Bash. Native PowerShell equivalent:
@@ -187,17 +189,24 @@ uv run contextmemory profile
 ```
 
 ```python
-from contextmemory.api import MemoryClient
+from contextmemory import MemoryClient
+from contextmemory.integrations import handle_tool_call, memory_context, openai_tools
 
-brain = MemoryClient("user_123")          # persistent journal, auto-loaded
-brain.session(session)                    # ingest a conversation
-report = brain.recall("Where do I live?") # ranked hits + evidence pack
-answer, report = brain.ask("Where do I live?", reader)
-profile = brain.profile()                 # static (durable) + dynamic (recent)
+# One-line plug-and-play: loads AppConfig/env vars, auto-detects Ollama chat +
+# embedding models, and falls back gracefully to offline lexical mode.
+with MemoryClient.connect("user_123") as brain:
+    brain.add("I live in Seattle.", subject="user", predicate="location", object="Seattle")
+    report = brain.recall("Where do I live?")          # full-store hybrid retrieval + dates
+    answer, report = brain.ask("Where do I live?")     # uses auto-detected reader
+    history = brain.timeline("user", "location")       # bi-temporal version chain
+    profile = brain.profile()                          # static (durable) + dynamic (recent)
+    block = memory_context(brain, "Where do I live?")  # ready-to-inject <memory> prompt block
+    tools = openai_tools()                             # drop-in OpenAI/Ollama tool schemas
 ```
 
 Memory is scoped by **container**: a user, project, repo, or agent.
-Pass `--container` (CLI/MCP/HTTP) or the tag (API). Switch containers in
+Pass `--container` (CLI/MCP/HTTP) or the tag (API). Distinct tags like
+`user/1` and `user_1` never collide on disk. Switch containers in
 the TUI with `C`.
 
 ## Surfaces
@@ -205,10 +214,11 @@ the TUI with `C`.
 | Surface | Entry point | Tools / endpoints |
 | --- | --- | --- |
 | TUI HQ | `contextmemory` / `demo` | Brain, Timeline, Why, Models, Retrieval Live, Performance, Connections, Health, **Profile, Setup, Help** |
-| CLI | `contextmemory <cmd>` | `chat demo ask ingest recall profile setup mcp eval dims bench` |
+| CLI | `contextmemory <cmd>` | `chat demo ask ingest recall profile setup doctor serve mcp eval dims bench` |
 | MCP (stdio) | `contextmemory mcp --container brain` | `memory recall context profile timeline forget` |
-| HTTP | `:8765` (observatory + API) | `GET health graph metrics events profile` · `POST ask recall memories forget` |
-| Python | `contextmemory.api.MemoryClient` | `add session search recall ask profile projection save load` |
+| HTTP | `contextmemory serve --port 8765` | `GET health openapi.json graph metrics events profile timeline` · `POST ask recall memories forget memories/{id}/forget` |
+| Python | `contextmemory.MemoryClient.connect` | `add session remember_async flush forget search recall ask profile projection timeline save load` |
+| Integrations | `contextmemory.integrations` | `openai_tools handle_tool_call memory_context mcp_config_snippet` |
 
 MCP client config (OpenCode, Claude Code, Cursor, Cline — any MCP client):
 
@@ -244,89 +254,89 @@ conversation / tool trace
                     or an honest "I don't have enough information"
 ```
 
-**Three layers, three jobs:**
+**Three layers, three jobs (ETMC v4 Edge AI CPU-Only — writeups: [`edge-ai-cpu-sota.md`](docs/architecture/edge-ai-cpu-sota.md) · [`etmc-v3-sota-architecture.md`](docs/architecture/etmc-v3-sota-architecture.md)):**
 
-- **C++ ETMC core** (`core/`, zero third-party deps): episodes, bi-temporal
-  cells (`observed_at` × `valid_from/until`), state projections, hybrid
-  retrieval (BM25 + dense + entity + projection channels fused with RRF),
-  evidence packing, atomic journal persistence.
-- **Python layer** (`contextmemory/`): orchestration, extraction, Ollama,
-  public API, MCP, HTTP, TUI, evaluation. It never reimplements retrieval.
-- **Evaluation rig** (`contextmemory/eval/`, `benchmarks/`): LongMemEval
-  replay, custom dimensions (write precision, evolution, forgetting),
-  deterministic latency bench.
+- **C++20 ETMC v4 core** (`core/`, zero third-party deps): immutable episodes,
+  speaker-separated & table-header-preserving verbatim `EpisodeSpan`s (SleepGate
+  anti-interference guard), bi-temporal cells (`observed_at` ×
+  `valid_from/until`), `O(1)` canonical state projections, 5-channel hybrid
+  retrieval (stemmed dual-token BM25 + **SQ8 Int8 multi-arch SIMD cosine**
+  (`avx2-sq8`, ARM64 `neon-dotprod-sq8`/`neon-sq8`) + entity + bi-temporal
+  projection + soft tags fused via RRF), 1–2 hop graph spreading activation,
+  MMR + cross-session diversity packing, and **`O(Δ)` incremental WAL**
+  persistence (`save_incremental()`).
+- **Python layer** (`contextmemory/`): zero-LLM deterministic `EdgeExtractor`
+  (`mode="edge"`), windowed `LLMExtractor` (`mode="auto"`), batch span
+  embedding, unit-aligned calendar deltas, entity-attributed grounding,
+  opt-in adaptive thinking with `<think>`/`<thought>` stripping & empty-content
+  fallback, `MemoryClient.connect()`, Ollama/OpenAI-compat clients, MCP, HTTP
+  (OpenAPI 3.1), TUI, CLI, and `contextmemory.integrations`.
+- **Evaluation rig** (`contextmemory/eval/`, `benchmarks/`): bare-metal edge
+  hardware benchmark (`bench_edge_cpu.py`), LongMemEval & LoCoMo replay (strict
+  7B judge + controlled `hybrid-rag` ablation), and custom dimensions
+  (`write-precision`, `evolution`, `forgetting`).
 
-**The temporal model.** "I live in New York" → "I moved to Seattle" keeps
-both truths: Seattle is current, New York is history. Late-arriving older
-events link as history but never rewind current truth. Forgotten cells
-leave the read path but stay auditable. Empty evidence abstains instead
-of fabricating.
+**Plug-and-play Edge CPU-only mode:**
 
-**Why it's fast.** The read path calls no model and is fully bounded:
-a compiled query plan caps candidates, channels run over a narrowed
-region, and the packer stops at the token budget. Measured on this rig:
-ingest p50 ~0.05 ms, answer p50 ~0.17 ms (deterministic path, no model;
-`contextmemory bench`). LLM extraction is one completion per session by
-design and is reported separately from retrieval latency.
+```bash
+uv run contextmemory setup --edge          # zero-LLM EdgeExtractor + SQ8 SIMD
+uv run contextmemory doctor                # prints active SIMD backend (avx2-sq8)
+uv run python benchmarks/bench_edge_cpu.py # SQ8 fidelity, RAM, WAL, 50K-cell sweep
+```
 
-**Why it survives.** Journals commit atomically (tmp + rename), load
-transactionally (corruption never destroys live state), checksums cover
-record types, old journal formats still load, enums and vector dims are
-validated, version-chain walks are cycle-guarded, ranking is fully
-deterministic (score ↓, id ↑), and the store is thread-safe. The C++
-suite (15 tests, 65 checks) is ASan/UBSan clean.
+```python
+from contextmemory import MemoryClient
+
+with MemoryClient.connect("edge-device", mode="edge") as brain:
+    brain.session(sess)                  # microsecond compile + incremental WAL
+    answer, report = brain.ask(question) # think=False fast path, ~4s on CPU
+```
+
+**Why it's fast and tiny on CPU.** The read path calls **zero LLMs**, and
+`EdgeExtractor` removes the LLM from the write path too (`176×` faster ingest on
+LongMemEval, `204×` faster on LoCoMo). Symmetric SQ8 Int8 quantization cuts
+vector RAM **3.82×** (`38.34 MB` vs `146.48 MB` float32 at 50K × 768d,
+`rms_cos_err = 0.000393`, `Recall@10 = 0.990`), hitting **0.021 ms** p50 at 100
+cells, **1.34 ms** at 10,000 cells, and **11.29 ms** at 50,000 cells (100,000
+indexed entries). `save_incremental()` flushes deltas in **0.011 ms p50** at
+10K cells (**3,765×** faster than full 40.4 ms atomic rewrite).
+
+**Why it survives.** Journals commit via CRC32-framed records + `fsync`/`_commit`
+under cross-process file locks, automatically compacting atomically on
+in-place mutations (`forget()`, supersede, projection update) or every 64
+appends. Corrupt journals are backed up with a timestamp (never silently wiped),
+legacy float32 journals auto-migrate to SQ8 transparently, and the C++ suite
+(**24 tests, 129 checks, 0 warnings**) is ASan/UBSan clean alongside **151
+Python tests**.
 
 ## Benchmarks (honest numbers only)
 
-Frontier instruments: **LoCoMo** (near-saturated regression test),
-**LongMemEval** (the discriminative conversational bar),
-**BEAM** (10M-token frontier), plus our `dims`/`bench` for the gaps no
-public benchmark covers (write precision, evolution, forgetting,
-deterministic latency). See `docs/research/frontier-memory-benchmarks.md`.
+Full runs: [`reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md`](reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md)
+· [`reports/runs/2026-12-23-etmc-v3-sota.md`](reports/runs/2026-12-23-etmc-v3-sota.md).
+One CPU-only rig (Ryzen 7 5700G, no GPU), `avx2-sq8`, **strict `qwen2.5:7b`
+judge across every LongMemEval run**, 768d `bge-base-en-v1.5` embeddings.
 
-### Head-to-head vs Supermemory, self-hosted, CPU-only
+| Suite | **`contextmemory-edge` (`qwen2.5:1.5b`)** | **`contextmemory-edge` (`gemma4:e2b`)** | `hybrid-rag` (1.5B / `gemma4:e2b`) | Supermemory (self-host) | `full-history` |
+|---|---|---|---|---|---|
+| **LongMemEval** (n=12, **Strict 7B Judge**) | **0.667 (8/12)** | **0.583 (7/12)** | 0.333 / 0.500 | 0.083 (1/12) | 0.583 (7/12) |
+| **LongMemEval** (n=12, Det Exact) | **0.417 (5/12)** | **0.417 (5/12)** | 0.333 / 0.250 | 0.083 (1/12) | 0.333 (4/12) |
+| **LongMemEval Ingest / Answer (s)** | **27.9 s** / 70.8 s | **28.4 s** / **52.8 s** | 20.2 s / 61.8 s | 4446.0 s / 14.8 s | 0.0 s / 738.0 s |
+| **`dims`** (`evo` / `fgt` / `wp`, 13 probes) | **13/13 (1.000)** | **13/13 (1.000)** | **13/13 (1.000)** | 11/13 (0.846) | 10/13 (0.769) |
+| **LoCoMo** (convo 0, 199 QA, det) | 0.131 (15 s ingest) | **0.236 (adv 0.489, 16 s)** | 0.156 (w/ guard) | 0.111 (adv 0.234) | — |
+| **50K cells / 100K entries hit p50 (SQ8)** | **11.29 ms** (38.3 MB) | **11.29 ms** (38.3 MB) | — | — | — |
 
-Full runs: [`reports/runs/2026-09-30-extraction-windowing-fix.md`](reports/runs/2026-09-30-extraction-windowing-fix.md)
-· [`reports/runs/2026-09-29-cpu-head-to-head-supermemory.md`](reports/runs/2026-09-29-cpu-head-to-head-supermemory.md).
-One rig (Ryzen 7 5700G, no GPU), reader + judge `qwen2.5:1.5b`, **the same
-extraction model (`qwen2.5:7b`) driving both write paths**, Supermemory run
-from its own `supermemory-server` release behind the official SDK.
+Stated plainly: **with ZERO LLM extraction, ETMC v4 hits `0.667 (8/12)` strict
+7B judge on LongMemEval (`qwen2.5:1.5b`, 176× faster ingest than ETMC v3 and
+8× Supermemory), `0.583 (7/12)` at `4.4 s/Q` on `gemma4:e2b` (14× faster answer
+time than `full-history`), `13/13 (1.000)` on `dims`, and `0.236` overall
+(`0.489` Cat 5 adversarial) on LoCoMo convo 0 with `gemma4:e2b` in 16 seconds
+ingest — our highest LoCoMo score ever (2.13× Supermemory).**
 
-| Suite | contextmemory | supermemory | full-history |
-|---|---|---|---|
-| **LongMemEval** (n=12, LLM judge) | **0.583** | 0.167 | 0.667 |
-| LoCoMo (convo 0, 199 QA) | **0.136** | 0.111 | — |
-| …of which multi-hop QA | 0.066 | 0.072 | — |
-| …of which adversarial/abstain | **0.362** | 0.234 | — |
-| dims write-precision | 1.000 | 1.000 | 0.600 |
-| dims evolution | 0.400 | **1.000** | 0.800 |
-| bench ingest p50 | **0.045 ms** | 131 987 ms | 0.000 ms |
-| bench answer p50 | **0.159 ms** | 35.4 ms | 0.025 ms |
-
-Stated plainly: **we beat Supermemory 3.5× on LongMemEval (7/12 vs 2/12) and
-win LoCoMo overall**, while still trailing the full-context upper bound
-(0.667) on LongMemEval. LoCoMo's win is abstention discipline, not recall —
-multi-hop accuracy is a tie (0.066 vs 0.072), and we say so rather than
-claim otherwise. `dims` evolution is a genuine loss to Supermemory. We win
-latency by ~2 900× on ingest because our read path calls no model.
-
-The LongMemEval win came from fixing a real defect, not from tuning: a
-single extraction pass over a long session was dropping salient facts
-(verbatim "personal best 27:12" lost from a 12-turn session). Deterministic
-windowing took that suite from 0.083 to 0.583.
-
-That fix was not free: LoCoMo fell 0.186 → 0.136 because storing more cells
-makes the reader commit to answers more often, costing adversarial
-abstention (0.574 → 0.362) while multi-hop recall stayed at 0.066. We kept
-it deliberately (+7× on the discriminative suite, −0.050 on a suite we were
-already winning) and the trade-off is documented in the run report rather
-than buried.
-
-These CPU-only numbers are **not** comparable to Supermemory's published
-self-reports (cloud tier, proprietary extraction models, larger readers,
-different harness) — their configuration is a floor here, not their
-ceiling. BEAM was not run: its 100K-token conversations do not fit a
-CPU-only time budget.
+*Caveats:* Small samples (`LME n=12`, `dims n=13`, 1 LoCoMo convo) on CPU-only
+hardware (full tables & per-model thinking experiments in
+[`BENCHMARKS.md`](BENCHMARKS.md)). `gemma4:e2b` requires Ollama newer than
+`0.30.7` (benchmarked on user-space Ollama `v0.40.25`). Not comparable to
+vendor cloud self-reports.
 
 ## ContextMemory vs the field
 
@@ -348,14 +358,14 @@ when you want hosted connectors and file pipelines today.
 ## Repository map
 
 ```text
-core/                 C++ ETMC engine + dependency-free tests
-contextmemory/        API, engine, eval, MCP, HTTP, TUI, CLI, setup
-tests/                100 automated tests (isolated from real journals)
-benchmarks/           official-protocol runs + data (data excluded from sdist)
-docs/architecture/    current design (production-hardening.md is newest)
+core/                 C++20 ETMC v4 engine + dependency-free tests (24 tests, 129 checks)
+contextmemory/        API, engine (EdgeExtractor), eval, MCP, HTTP, TUI, CLI, setup, integrations
+tests/                151 automated tests (isolated from real journals)
+benchmarks/           official-protocol runs + bench_edge_cpu.py (data excluded from sdist)
+docs/architecture/    current design (edge-ai-cpu-sota.md is newest)
 docs/research/        durable synthesis (frontier-memory-benchmarks.md)
-reports/runs/         dated run evidence (2026-09-07-hardening-and-surface.md)
-scripts/verify.sh     one-command verification
+reports/runs/         dated run evidence (2026-12-23-etmc-v4-edge-cpu-sota.md is newest)
+scripts/verify.sh     one-command verification (C++ tests + pytest + ruff)
 ```
 
 ## License

@@ -37,12 +37,20 @@ from .scoring import (
     judge_results,
     score_deterministic,
 )
-from .systems import CoreMemorySystem, FullHistorySystem, RecencyWindowSystem
+from .systems import (
+    CoreMemorySystem,
+    EdgeMemorySystem,
+    FullHistorySystem,
+    HybridRagSystem,
+    RecencyWindowSystem,
+)
 
 __all__ = [
     "CoreMemorySystem",
     "DimensionReport",
+    "EdgeMemorySystem",
     "FullHistorySystem",
+    "HybridRagSystem",
     "LatencyReport",
     "LatencyStats",
     "MemorySystem",

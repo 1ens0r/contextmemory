@@ -153,3 +153,55 @@ class CoreMemorySystem(MemorySystem):
         answer, _report = self._engine.answer(question, question_date,
                                               self._reader)
         return answer
+
+
+class EdgeMemorySystem(CoreMemorySystem):
+    """ETMC v4 Edge AI CPU-only memory system (ZERO LLM write-path calls).
+
+    Uses ``EdgeExtractor`` (deterministic bi-temporal slot + multi-speaker +
+    event-date compilation) paired with the full C++20 SQ8 SIMD store,
+    SleepGate anti-interference guard, and dual-granularity ``EpisodeSpan``
+    retrieval.
+    """
+
+    def __init__(
+        self,
+        reader: ReaderClient,
+        *,
+        embedder=None,
+        container_tag: str = "edge-eval",
+    ) -> None:
+        from ..engine.edge_extractor import EdgeExtractor
+
+        super().__init__(
+            reader,
+            extractor=EdgeExtractor(),
+            embedder=embedder,
+            container_tag=container_tag,
+        )
+
+
+class HybridRagSystem(CoreMemorySystem):
+    """Strong hybrid BM25 + dense-vector chunk RAG baseline (no LLM extraction).
+
+    Uses the exact same C++ stemmed BM25 + AVX2 dense vector RRF + MMR packer
+    and reader prompt as ``CoreMemorySystem``, but stores raw turns directly
+    (``NullExtractor``) with zero bi-temporal cell extraction, state
+    projections, or version chains. Serves as the controlled ablation baseline.
+    """
+
+    def __init__(
+        self,
+        reader: ReaderClient,
+        *,
+        embedder=None,
+        container_tag: str = "hybrid-rag",
+    ) -> None:
+        from ..engine.extractor import NullExtractor
+
+        super().__init__(
+            reader,
+            extractor=NullExtractor(),
+            embedder=embedder,
+            container_tag=container_tag,
+        )

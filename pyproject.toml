@@ -41,10 +41,6 @@ exclude = [
     "dist/*",
 ]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["contextmemory*"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

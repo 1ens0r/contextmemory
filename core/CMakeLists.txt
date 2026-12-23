@@ -22,9 +22,9 @@ if(MSVC)
   target_compile_options(cmcore PRIVATE /W4 /permissive- /utf-8 /EHsc)
 else()
   target_compile_options(cmcore PRIVATE -Wall -Wextra -Wpedantic)
-  if(CMCORE_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
-    target_compile_options(cmcore PRIVATE -mavx2 -mfma)
-  endif()
+  # Note: Do NOT pass unconditional -mavx2 -mfma here — binaries built on an
+  # AVX2 host would SIGILL on older CPUs/VMs. index.cpp uses runtime CPU
+  # dispatch (__attribute__((target("avx2,fma"))) + __builtin_cpu_supports).
 endif()
 
 # --- core test suite (dependency-free) ---
