@@ -29,7 +29,7 @@ Requirements: Python 3.11+, a C++ compiler, CMake, Ninja. Ollama is
 optional (needed only for live-model answers; memory itself works offline).
 
 ```bash
-git clone https://github.com/RaghavapriyanSaravanapriyan/contextmemory.git
+git clone https://github.com/1ens0r/contextmemory.git
 cd contextmemory
 uv sync
 uv run contextmemory setup --auto      # zero-question Ollama + embed auto-config
@@ -69,7 +69,7 @@ portable Markdown report. Windows, macOS, Linux — only git and Python
 
 ```bash
 # Linux / macOS
-git clone https://github.com/RaghavapriyanSaravanapriyan/contextmemory.git \
+git clone https://github.com/1ens0r/contextmemory.git \
   && cd contextmemory \
   && python3 scripts/cmbench.py --model qwen3:4b --with-supermemory
 ```
@@ -78,7 +78,7 @@ git clone https://github.com/RaghavapriyanSaravanapriyan/contextmemory.git \
 # Windows (PowerShell) — use `python`, not `py`
 # (the Microsoft Store `py` shim fails on fresh installs).
 # Backtick (`) is PowerShell's line continuation.
-git clone https://github.com/RaghavapriyanSaravanapriyan/contextmemory.git; `
+git clone https://github.com/1ens0r/contextmemory.git; `
   cd contextmemory; python scripts/cmbench.py --model qwen3:4b --with-supermemory
 ```
 
@@ -254,29 +254,34 @@ conversation / tool trace
                     or an honest "I don't have enough information"
 ```
 
-**Three layers, three jobs (ETMC v4 Edge AI CPU-Only — writeups: [`edge-ai-cpu-sota.md`](docs/architecture/edge-ai-cpu-sota.md) · [`etmc-v3-sota-architecture.md`](docs/architecture/etmc-v3-sota-architecture.md)):**
+**Three layers, three jobs (ETMC v5 Frontier & Edge SOTA — writeups: [`etmc-v5-frontier-edge-sota.md`](docs/architecture/etmc-v5-frontier-edge-sota.md) · [`edge-ai-cpu-sota.md`](docs/architecture/edge-ai-cpu-sota.md)):**
 
-- **C++20 ETMC v4 core** (`core/`, zero third-party deps): immutable episodes,
-  speaker-separated & table-header-preserving verbatim `EpisodeSpan`s (SleepGate
-  anti-interference guard), bi-temporal cells (`observed_at` ×
-  `valid_from/until`), `O(1)` canonical state projections, 5-channel hybrid
-  retrieval (stemmed dual-token BM25 + **SQ8 Int8 multi-arch SIMD cosine**
-  (`avx2-sq8`, ARM64 `neon-dotprod-sq8`/`neon-sq8`) + entity + bi-temporal
-  projection + soft tags fused via RRF), 1–2 hop graph spreading activation,
-  MMR + cross-session diversity packing, and **`O(Δ)` incremental WAL**
-  persistence (`save_incremental()`).
-- **Python layer** (`contextmemory/`): zero-LLM deterministic `EdgeExtractor`
-  (`mode="edge"`), windowed `LLMExtractor` (`mode="auto"`), batch span
-  embedding, unit-aligned calendar deltas, entity-attributed grounding,
-  opt-in adaptive thinking with `<think>`/`<thought>` stripping & empty-content
-  fallback, `MemoryClient.connect()`, Ollama/OpenAI-compat clients, MCP, HTTP
-  (OpenAPI 3.1), TUI, CLI, and `contextmemory.integrations`.
+- **C++20 ETMC v5 core** (`core/`, zero third-party deps): immutable episodes,
+  UTF-8-safe speaker-separated & table-header-preserving verbatim
+  `EpisodeSpan`s (SleepGate anti-interference guard), functional vs.
+  multi-valued bi-temporal cells (`observed_at` × `valid_from/until`), `O(1)`
+  dynamic `StateProjection`s, **6-channel hybrid retrieval** (base-stem
+  dual-token BM25 + **4×-unrolled AVX2/NEON SQ8 Int8 SIMD streaming top-K** +
+  **IDF hub-gated entity adjacency** + bi-temporal projections + soft tags +
+  **Temporal-Proximity Window Index** fused via score-aware RRF), 1–2 hop graph
+  spreading activation, informational-density phatic guard, MMR + cross-session
+  diversity packing, and **`O(Δ)` incremental WAL** persistence
+  (`save_incremental()`).
+- **Python layer** (`contextmemory/`): zero-LLM deterministic `EdgeExtractor` v5
+  (`mode="edge"`, phatic filtering + media-caption attachment + intra-turn
+  coreference coalescing + atomic functional slots), windowed `LLMExtractor`
+  (`mode="auto"`), multi-facet query decomposition, bidirectional adjacent-span
+  stitching, inline relative-date resolution, opt-in 1-step reflective recall
+  (`reflect=True` / `FrontierMemorySystem`), `MemoryClient.connect()`,
+  Ollama/OpenAI-compat clients, MCP, HTTP (OpenAPI 3.1), TUI, CLI, and
+  `contextmemory.integrations`.
 - **Evaluation rig** (`contextmemory/eval/`, `benchmarks/`): bare-metal edge
-  hardware benchmark (`bench_edge_cpu.py`), LongMemEval & LoCoMo replay (strict
-  7B judge + controlled `hybrid-rag` ablation), and custom dimensions
-  (`write-precision`, `evolution`, `forgetting`).
+  hardware benchmark (`bench_edge_cpu.py`), LongMemEval-S/Oracle, LoCoMo, and
+  BEAM-100K replay (cross-family judge + controlled `hybrid-rag` / `recency-8k`
+  ablations), and custom dimensions (`write-precision`, `evolution`,
+  `forgetting`).
 
-**Plug-and-play Edge CPU-only mode:**
+**Plug-and-play Edge CPU-only & Frontier modes:**
 
 ```bash
 uv run contextmemory setup --edge          # zero-LLM EdgeExtractor + SQ8 SIMD
@@ -288,55 +293,53 @@ uv run python benchmarks/bench_edge_cpu.py # SQ8 fidelity, RAM, WAL, 50K-cell sw
 from contextmemory import MemoryClient
 
 with MemoryClient.connect("edge-device", mode="edge") as brain:
-    brain.session(sess)                  # microsecond compile + incremental WAL
-    answer, report = brain.ask(question) # think=False fast path, ~4s on CPU
+    brain.session(sess)                                # microsecond compile + incremental WAL
+    answer, report = brain.ask(question)               # zero-LLM read path (default)
+    answer, report = brain.ask(question, reflect=True) # opt-in 1-step reflective recall
 ```
 
-**Why it's fast and tiny on CPU.** The read path calls **zero LLMs**, and
-`EdgeExtractor` removes the LLM from the write path too (`176×` faster ingest on
-LongMemEval, `204×` faster on LoCoMo). Symmetric SQ8 Int8 quantization cuts
-vector RAM **3.82×** (`38.34 MB` vs `146.48 MB` float32 at 50K × 768d,
-`rms_cos_err = 0.000393`, `Recall@10 = 0.990`), hitting **0.021 ms** p50 at 100
-cells, **1.34 ms** at 10,000 cells, and **11.29 ms** at 50,000 cells (100,000
-indexed entries). `save_incremental()` flushes deltas in **0.011 ms p50** at
-10K cells (**3,765×** faster than full 40.4 ms atomic rewrite).
+**Why it's fast and tiny on CPU.** Both the write path (`EdgeExtractor` v5) and
+default read path call **zero LLMs**. 4×-unrolled AVX2 SQ8 Int8 SIMD +
+zero-hash-allocation streaming top-K cuts vector RAM **3.82×** (`38.34 MB` vs
+`146.48 MB` float32 at 50K × 768d, `rms_cos_err = 0.000393`, `Recall@10 = 0.990`),
+hitting **0.086 ms** p50 at 100 cells, **0.340 ms** at 10,000 cells, and
+**2.514 ms** at 50,000 cells / 100,000 indexed entries (**4.5×** faster than
+ETMC v4, **8.1×** faster than ETMC v3). `save_incremental()` flushes deltas in
+**0.011 ms p50** at 10K cells (**3,641×** faster than full 40.6 ms atomic
+rewrite).
 
 **Why it survives.** Journals commit via CRC32-framed records + `fsync`/`_commit`
 under cross-process file locks, automatically compacting atomically on
 in-place mutations (`forget()`, supersede, projection update) or every 64
 appends. Corrupt journals are backed up with a timestamp (never silently wiped),
 legacy float32 journals auto-migrate to SQ8 transparently, and the C++ suite
-(**24 tests, 129 checks, 0 warnings**) is ASan/UBSan clean alongside **151
+(**26 tests, 150 checks, 0 warnings**) is ASan/UBSan clean alongside **153
 Python tests**.
 
 ## Benchmarks (honest numbers only)
 
-Full runs: [`reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md`](reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md)
-· [`reports/runs/2026-12-23-etmc-v3-sota.md`](reports/runs/2026-12-23-etmc-v3-sota.md).
-One CPU-only rig (Ryzen 7 5700G, no GPU), `avx2-sq8`, **strict `qwen2.5:7b`
-judge across every LongMemEval run**, 768d `bge-base-en-v1.5` embeddings.
+Full evidence: [`reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md`](reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md)
+· [`BENCHMARKS.md`](BENCHMARKS.md).
+CPU-only host (Ryzen 7 5700G, no GPU, `avx2-sq8`, 768d `bge-base-en-v1.5`),
+strictly cross-family judges, and zero vendor self-reports mixed into
+head-to-head tables.
 
-| Suite | **`contextmemory-edge` (`qwen2.5:1.5b`)** | **`contextmemory-edge` (`gemma4:e2b`)** | `hybrid-rag` (1.5B / `gemma4:e2b`) | Supermemory (self-host) | `full-history` |
-|---|---|---|---|---|---|
-| **LongMemEval** (n=12, **Strict 7B Judge**) | **0.667 (8/12)** | **0.583 (7/12)** | 0.333 / 0.500 | 0.083 (1/12) | 0.583 (7/12) |
-| **LongMemEval** (n=12, Det Exact) | **0.417 (5/12)** | **0.417 (5/12)** | 0.333 / 0.250 | 0.083 (1/12) | 0.333 (4/12) |
-| **LongMemEval Ingest / Answer (s)** | **27.9 s** / 70.8 s | **28.4 s** / **52.8 s** | 20.2 s / 61.8 s | 4446.0 s / 14.8 s | 0.0 s / 738.0 s |
-| **`dims`** (`evo` / `fgt` / `wp`, 13 probes) | **13/13 (1.000)** | **13/13 (1.000)** | **13/13 (1.000)** | 11/13 (0.846) | 10/13 (0.769) |
-| **LoCoMo** (convo 0, 199 QA, det) | 0.131 (15 s ingest) | **0.236 (adv 0.489, 16 s)** | 0.156 (w/ guard) | 0.111 (adv 0.234) | — |
-| **50K cells / 100K entries hit p50 (SQ8)** | **11.29 ms** (38.3 MB) | **11.29 ms** (38.3 MB) | — | — | — |
+| Benchmark & Rig | **`contextmemory-edge` (ETMC v5, 0-LLM write)** | Head-to-Head Baseline | **ETMC v5 Margin** |
+|---|---|---|---|
+| **LongMemEval-S Frontier** (~115K tok/Q, `n=30`, `gpt-5.6-luna` / `deepseek-v4.1-flash#max`) | **0.9333 (28/30 · 5/6 cats `100%`)** | `hybrid-rag`: 0.8333 (25/30) | **+10.0 pts** (0-LLM write & read) |
+| **LongMemEval-S ALL 500 Q Retrieval** (`470` answerable, **0 LLM, 0 embeds**, C++20) | **98.09% any / 94.89% ALL** (`4.17 ms`/Q, 98.4% cut) | `hybrid-rag`: 96.38% / 83.40% | **+11.49 pts ALL** (+22.3 multi-session) |
+| **LoCoMo ALL 10 Convos Retrieval** (`1,978` QA, 0 LLM + `bge-base-en-v1.5`) | **92.06% any / 83.37% ALL** (**10–0 sweep**) | `hybrid-rag`: 86.25% / 76.19% | **+7.18 pts ALL** (+16.3 multi-hop) |
+| **LongMemEval-Oracle Edge** (`n=12`, `gemma4:e2b` CPU / `deepseek-v4.1-flash#max`) | **0.9167 (11/12 · 4.8–27s ingest)** | `supermemory` (self-host): 0.4167 (1,645s) | **+50.0 pts (2.20×, 61×+ faster)** |
+| **LoCoMo Convo 0 Edge** (199 QA, `gemma4:e2b` CPU / `qwen2.5:7b` judge) | **0.5226** (**0.579** QA · **0.703** temporal · **0.317** det) | ETMC v4: 0.3518 (`0.296` QA) · SM: 0.111 det | **+28.3 pts QA (1.96× v4 · 2.86× SM det)** |
+| **BEAM-100K Edge** (100K tok, 10 abilities, `gemma4:e2b` / `qwen2.5:7b` rubric) | **0.4592** (**0.511** long-horizon · `21.9s` ing) | `recency-8k`: 0.3612 (`0.202` long-horizon) | **+9.8 pts overall (`2.53×` long-horizon)** |
+| **`dims` Edge** (`evolution` / `forgetting` / `write-precision`, 13 probes, `gemma4:e2b`) | **1.000 (13/13: 5/5 · 3/3 · 5/5)** | `supermemory` (self-host): 0.615 (8/13) | **+38.5 pts** |
+| **Bare-Metal CPU Scale** (50K cells / 100K entries, 768d SQ8 `avx2-sq8`) | **2.514 ms p50** (`38.3 MB` · WAL `0.011 ms`) | ETMC v4: 11.29 ms · ETMC v3: 20.38 ms | **4.5× v4 / 8.1× v3** |
 
-Stated plainly: **with ZERO LLM extraction, ETMC v4 hits `0.667 (8/12)` strict
-7B judge on LongMemEval (`qwen2.5:1.5b`, 176× faster ingest than ETMC v3 and
-8× Supermemory), `0.583 (7/12)` at `4.4 s/Q` on `gemma4:e2b` (14× faster answer
-time than `full-history`), `13/13 (1.000)` on `dims`, and `0.236` overall
-(`0.489` Cat 5 adversarial) on LoCoMo convo 0 with `gemma4:e2b` in 16 seconds
-ingest — our highest LoCoMo score ever (2.13× Supermemory).**
-
-*Caveats:* Small samples (`LME n=12`, `dims n=13`, 1 LoCoMo convo) on CPU-only
-hardware (full tables & per-model thinking experiments in
-[`BENCHMARKS.md`](BENCHMARKS.md)). `gemma4:e2b` requires Ollama newer than
-`0.30.7` (benchmarked on user-space Ollama `v0.40.25`). Not comparable to
-vendor cloud self-reports.
+*Caveats:* End-to-end LLM-judged runs (`LME-S n=30`, `LME-Oracle n=12`,
+`BEAM-100K` convo 1, `LoCoMo` convo 0) are directional; full-dataset sweeps
+(`500/500` LongMemEval-S + `10/10` LoCoMo = `2,448` evidenced questions) cover
+100% of both official datasets. Full per-category tables, caveats, and
+reproduction commands live in [`BENCHMARKS.md`](BENCHMARKS.md).
 
 ## ContextMemory vs the field
 
@@ -358,13 +361,13 @@ when you want hosted connectors and file pipelines today.
 ## Repository map
 
 ```text
-core/                 C++20 ETMC v4 engine + dependency-free tests (24 tests, 129 checks)
-contextmemory/        API, engine (EdgeExtractor), eval, MCP, HTTP, TUI, CLI, setup, integrations
-tests/                151 automated tests (isolated from real journals)
+core/                 C++20 ETMC v5 engine + dependency-free tests (26 tests, 150 checks)
+contextmemory/        API, engine (EdgeExtractor v5), eval, MCP, HTTP, TUI, CLI, setup, integrations
+tests/                153 automated tests (isolated from real journals)
 benchmarks/           official-protocol runs + bench_edge_cpu.py (data excluded from sdist)
-docs/architecture/    current design (edge-ai-cpu-sota.md is newest)
+docs/architecture/    current design (etmc-v5-frontier-edge-sota.md is newest)
 docs/research/        durable synthesis (frontier-memory-benchmarks.md)
-reports/runs/         dated run evidence (2026-12-23-etmc-v4-edge-cpu-sota.md is newest)
+reports/runs/         dated run evidence (2026-12-25-etmc-v5-frontier-edge-sota.md is newest)
 scripts/verify.sh     one-command verification (C++ tests + pytest + ruff)
 ```
 

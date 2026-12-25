@@ -1,127 +1,122 @@
 # Benchmark Results
 
-**Latest run: 2026-12-23 (ETMC v4 — Edge AI CPU-Only SOTA) · zero-dependency C++20 core (SQ8 Int8 AVX2/NEON SIMD + incremental WAL + stemmed BM25 + dual-granularity EpisodeSpans + SleepGate + zero-LLM `EdgeExtractor`)**
+**Latest run: 2026-12-25 (ETMC v5 / `v0.5.0` — Frontier & Edge CPU-Only SOTA) · zero-dependency C++20 core (4×-unrolled AVX2/NEON SQ8 SIMD + zero-hash streaming top-K + 6-channel hybrid retrieval with Temporal-Proximity & IDF Hub-Entity Gating + incremental WAL + zero-LLM `EdgeExtractor` v5)**
 
-Edge architecture writeup: [`docs/architecture/edge-ai-cpu-sota.md`](docs/architecture/edge-ai-cpu-sota.md)
-· Latest run report: [`reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md`](reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md)
-· Prior writeup (ETMC v3): [`docs/architecture/etmc-v3-sota-architecture.md`](docs/architecture/etmc-v3-sota-architecture.md)
-· Prior runs: [`2026-12-23-etmc-v3-sota.md`](reports/runs/2026-12-23-etmc-v3-sota.md)
-· [`2026-12-22-flagship-overhaul.md`](reports/runs/2026-12-22-flagship-overhaul.md)
+Architecture writeup: [`docs/architecture/etmc-v5-frontier-edge-sota.md`](docs/architecture/etmc-v5-frontier-edge-sota.md)
+· Latest run report: [`reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md`](reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md)
+· Prior architecture: [`docs/architecture/edge-ai-cpu-sota.md`](docs/architecture/edge-ai-cpu-sota.md) · [`etmc-v3-sota-architecture.md`](docs/architecture/etmc-v3-sota-architecture.md)
+· Prior runs: [`2026-12-25-gemma4-e2b-vs-supermemory.md`](reports/runs/2026-12-25-gemma4-e2b-vs-supermemory.md) · [`2026-12-23-etmc-v4-edge-cpu-sota.md`](reports/runs/2026-12-23-etmc-v4-edge-cpu-sota.md)
 
-## Head-to-Head on `gemma4:e2b` (2026-12-25, CPU-Only, Judge: `opencode-go/deepseek-v4.1-flash#max`)
+---
 
-Both systems ran on the same rig with **`gemma4:e2b`** (`think=False`, Ollama `v0.40.25`), isolated containers per scenario/instance, and **0 timeouts / 0 failed docs** on Supermemory (`v0.0.8`, SDK `3.62.0`). Full report: [`reports/runs/2026-12-25-gemma4-e2b-vs-supermemory.md`](reports/runs/2026-12-25-gemma4-e2b-vs-supermemory.md). Artifact: [`benchmarks/results/longmemeval_20261225-174400.json`](benchmarks/results/longmemeval_20261225-174400.json).
+## 1. Frontier LongMemEval-S (~48 Sessions / ~115K Tokens per Question)
 
-| Suite / Metric | **`contextmemory-edge` (`gemma4:e2b`)** | `supermemory` (`gemma4:e2b`, self-host) | Margin |
-|---|---|---|---|
-| **LongMemEval** (n=12, **`deepseek-v4.1-flash#max`** judge) | **0.5833 (7/12)** | 0.4167 (5/12) | **+16.7 pts (1.40×)** |
-| **LongMemEval** (n=12, Det Exact) | **0.4167 (5/12)** | 0.0833 (1/12) | **+33.3 pts (5.00×)** |
-| **LongMemEval Ingest (19 sessions)** | **26.6 s** | 1,645.2 s (27.4 min) | **61.8× faster** |
-| **LongMemEval Answer (12 Q)** | 47.7 s (**3.98 s/Q**) | 44.1 s *(3 instant abstentions; 4.88 s/Q on 9 real answers)* | **1.23× faster** / real Q |
-| **`dims` Overall** (13 probes) | **1.000 (13/13)** | 0.615 (8/13) | **+38.5 pts** |
-| `dims` `evolution` / `forgetting` / `write-precision` | **5/5 · 3/3 · 5/5** | 3/5 · 0/3 · 5/5 | — |
+Stratified `n=30` (5 per question type, all 6 categories), same reader (`opencode-go/gpt-5.6-luna`), same cross-family judge (`opencode-go/deepseek-v4.1-flash#max`), same embeddings (`bge-base-en-v1.5`).
 
-*Note: Judge scores above use `opencode-go/deepseek-v4.1-flash#max` (distinct from the `qwen2.5:7b`-judged rows below). On LME, `supermemory` won `single-session-preference` (`2/2` vs `0/2`) while `contextmemory-edge` led `knowledge-update` (`1/2` vs `0/2`), `single-session-user` (`2/2` vs `1/2`), and `temporal-reasoning` (`2/2` vs `0/2`); both tied `single-session-assistant` (`2/2`) and `multi-session` (`0/2`). 3/19 Supermemory LME sessions finalized with `0 memories`.*
+| System | Write LLM | Read LLM | **Judged (`n=30`)** | `knowledge-update` | `single-session-assistant` | `single-session-preference` | `single-session-user` | `temporal-reasoning` | `multi-session` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`contextmemory-edge` (ETMC v5)** | **0** | **0** (+1 ans) | **0.9333 (28/30)** | **1.00** | **1.00** | **1.00** | **1.00** | **1.00** | **0.60** |
+| **`contextmemory-frontier` (`reflect=True`)** | **0** | 0–1 (+1 ans) | **0.9333 (28/30)** | **1.00** | **1.00** | **1.00** | **1.00** | **1.00** | **0.60** |
+| `hybrid-rag` (controlled baseline) | 0 | 0 (+1 ans) | 0.8333 (25/30) | 1.00 | 0.80 | 0.80 | 1.00 | 1.00 | 0.40 |
 
-## Headline (Edge CPU-Only — 2026-12-23, Strict `qwen2.5:7b` Judge)
+- **+10.0 pts** over controlled `hybrid-rag` with **ZERO LLM write calls and ZERO LLM read calls** (`98.4%` context compression on ~115K-token haystacks).
 
-| Suite | **`contextmemory-edge` (ETMC v4, `qwen2.5:1.5b`)** | **`contextmemory-edge` (ETMC v4, `gemma4:e2b`)** | `contextmemory` (ETMC v3, 7B extract) | `hybrid-rag` (1.5B / `gemma4:e2b`) | Supermemory (self-host) | `full-history` |
-|---|---|---|---|---|---|---|
-| **LongMemEval** (n=12, **Strict 7B Judge**) | **0.667 (8/12)** | **0.583 (7/12)** | 0.583 (7/12) | 0.333 / 0.500 | 0.083 (1/12) | 0.583 (7/12) |
-| **LongMemEval** (n=12, Det Exact) | **0.417 (5/12)** | **0.417 (5/12)** | 0.333 (4/12) | 0.333 / 0.250 | 0.083 (1/12) | 0.333 (4/12) |
-| **LongMemEval Ingest (s)** | **27.9 s** (**176×** faster) | **28.4 s** (**173×** faster) | 4922.8 s | 20.2 s / 19.4 s | 4446.0 s | 0.0 s |
-| **LongMemEval Answer (s)** | 70.8 s | **52.8 s (4.4 s/Q)** | 62.8 s | 61.8 s / 40.2 s | 14.8 s | 738.0 s (**14.0× slower**) |
-| **`dims`** (`evo` / `fgt` / `wp`, 13 probes) | **1.000 (13/13)** | **1.000 (13/13)** | **1.000 (13/13)** | **1.000 (13/13)** | 0.846 (11/13) | 0.769 (10/13) |
-| **LoCoMo** (convo 0, 199 QA, det overall) | 0.131 (qa 0.145, adv 0.085) | **0.236 (47/199 · qa 0.158, adv 0.489)** | 0.151 (qa 0.197, adv 0.000) | 0.156 (w/ guard) | 0.111 (qa 0.072, adv 0.234) | — |
-| **LoCoMo Ingest (s)** | **15 s** (**217×** faster) | **16 s** (**204×** faster) | 3256 s | 6–7 s | — | — |
-| **SQ8 Vector RAM (50K × 768d)** | **38.34 MB** (vs 146.48 MB f32, **3.82×**) | **38.34 MB** | 146.48 MB | — | — | — |
-| **50K cells / 100K entries hit p50** | **11.29 ms** (p95 12.51 ms) | **11.29 ms** | 20.38 ms | — | — | — |
-| **`save_incremental()` p50 (@10K cells)** | **0.011 ms** (**3,765×** vs 40.4 ms full save) | **0.011 ms** | 40.4 ms | — | — | — |
+---
 
-## Rig
+## 2. Full-Dataset Zero-LLM Retrieval Sweeps (2,448 Questions, Zero Subsampling)
 
-| Field | Value |
-|---|---|
-| Hardware | AMD Ryzen 7 5700G (8C/16T), 32 GB RAM — **no GPU** |
-| OS / runtime | Debian, Python 3.13.5, GCC 14.2.0, SIMD backend: **`avx2-sq8`** (ARM64 NEON/DotProd compiled in `core/src/index.cpp`) |
-| Edge Readers | `gemma4:e2b` (Ollama `v0.40.25` user-space on `:11435`), `qwen2.5:1.5b` (986 MB), `qwen3.5:4b` (3.3 GB), `qwen3.5:2b` (2.7 GB) |
-| Strict Judge (ALL LongMemEval + LoCoMo 7B runs) | `qwen2.5:7b` |
-| Embeddings | `hf.co/CompendiumLabs/bge-base-en-v1.5-gguf:latest` (768d) |
-| Contender | `supermemory-server` v0.0.8 + official SDK `supermemory==3.62.0` (`Xenova/bge-base-en-v1.5`, 768d) |
+| Benchmark (100% of official dataset) | Metric | **`contextmemory-edge` (ETMC v5)** | `hybrid-rag` (controlled) | **ETMC v5 Margin** |
+|---|---|---|---|---|
+| **LongMemEval-S — ALL 500 Q** (`470` answerable, **0 LLM, 0 embeds**, C++20) | Any-Session / **ALL-`has_answer` Recall** | **98.09% / 94.89%** (`92.34%` all `ans_sids`) | 96.38% / 83.40% (`80.64%` all `ans_sids`) | **+11.49 pts ALL** |
+| ↳ `multi-session` (`n=121`) / `temporal` (`n=127`) / `knowledge-update` (`n=72`) | ALL-`has_answer` Recall | **90.08% / 94.49% / 98.61%** | 67.77% / 81.10% / 87.50% | **+22.3 / +13.4 / +11.1 pts** |
+| ↳ Context compression & CPU speed | Packed tokens / Recall latency | **1,946 tok (`98.41%` cut) · `4.17 ms`/Q** | 1,045 tok · `3.85 ms`/Q | 115K-tok haystack on CPU |
+| **LoCoMo — ALL 10 Convos** (`1,978` evidenced QA, 0 LLM + `bge-base-en-v1.5`) | Any-Evidence / **ALL-Evidence Recall** | **92.06% / 83.37%** (**10–0 convo sweep**) | 86.25% / 76.19% | **+5.81 / +7.18 pts** |
+| ↳ Cat 1 Multi-hop (`n=282`) / Cat 2 Temporal (`n=320`) / Cat 4 Single-hop (`n=841`) | ALL-Evidence Recall | **54.26% / 93.13% / 91.80%** | 37.94% / 86.25% / 86.56% | **+16.3 / +6.9 / +5.2 pts** |
+| ↳ Stored cells across all 10 convos | Index footprint | **5,163 cells** | 5,880 cells | **−12.2% leaner** |
 
-## Bare-Metal Edge Hardware Benchmark (`benchmarks/results/edge_cpu_v4.json`)
+---
+
+## 3. Edge CPU-Only Head-to-Head (`gemma4:e2b`, Zero-LLM Write Path, No GPU)
+
+### A. LongMemEval-Oracle & `dims` vs Self-Hosted Supermemory (`gemma4:e2b`)
+
+| Suite / Metric | **`contextmemory-edge` (ETMC v5)** | `contextmemory-edge` (ETMC v4) | `supermemory` (self-host, `gemma4:e2b`) | **ETMC v5 Margin** |
+|---|---|---|---|---|
+| **LongMemEval-Oracle** (`n=12`, `deepseek-v4.1-flash#max` judge) | **0.9167 (11/12)** | 0.5833 (7/12) | 0.4167 (5/12) | **+50.0 pts (2.20× SM)** |
+| **LongMemEval-Oracle** (`n=12`, local `qwen2.5:7b` judge) | **0.7500 (9/12)** (`100%` factual) | 0.5833 (7/12) | — | **+16.7 pts vs v4** |
+| **LongMemEval-Oracle Ingest** (19 sessions) | **4.8 s** (cached emb) / **27.0 s** (cold) | 26.6 s | 1,645.2 s (27.4 min) | **61×–342× faster** |
+| **`dims` Overall** (13 probes: `evo` / `fgt` / `wp`) | **1.000 (13/13: 5/5 · 3/3 · 5/5)** | 1.000 (13/13) | 0.615 (8/13: 3/5 · 0/3 · 5/5) | **+38.5 pts** |
+
+### B. LoCoMo Convo 0 Full 199 QA (`gemma4:e2b`, Cross-Family `qwen2.5:7b` Judge)
+
+| System (`gemma4:e2b` CPU-only) | Det Overall | **7B Judge Overall** | **7B Judge QA (Cat 1–4)** | Cat 1 | **Cat 2 (Temporal)** | Cat 3 | **Cat 4 (Single-hop)** | Cat 5 (Adv) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`contextmemory-edge` (ETMC v5)** | **0.317 (63/199)** | **0.5226 (104/199)** | **0.5789 (88/152)** | **0.250** | **0.703 (26/37)** | **0.231** | **0.729 (51/70)** | 0.340 |
+| `contextmemory-edge` (ETMC v4) | 0.236 (47/199) | 0.3518 (70/199) | 0.2961 (45/152) | 0.156 | 0.270 (10/37) | 0.077 | 0.414 (29/70) | **0.532** |
+| `supermemory` (self-host, `qwen2.5:1.5b`) | 0.111 (22/199) | — | — | — | — | — | — | — |
+
+### C. BEAM-100K (`100K` Tokens, 19 Sessions, All 10 Official Abilities, `gemma4:e2b` + `qwen2.5:7b` Official Rubric Judge)
+
+| System (`gemma4:e2b` CPU-only) | Ingest | **Overall (20 probes)** | **Long-Horizon (8 non-tail)** | `temporal` | `info_extract` | `event_order` | `multi_sess` | `pref_follow` | `inst_follow` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`contextmemory-edge` (ETMC v5)** | **21.9 s** | **0.4592** | **0.511 (`2.53×`)** | **0.625** | **0.541** | **0.500** | **0.500** | **1.000** | **0.500** |
+| `recency-8k` (baseline) | 0.0 s | 0.3612 | 0.202 | 0.000 | 0.000 | 0.050 | 0.125 | 0.750 | 0.250 |
+
+---
+
+## 4. Bare-Metal C++20 Edge Hardware Benchmark (`benchmarks/results/edge_cpu_v5.json`)
 
 **SQ8 Int8 quantization fidelity (1,000 × 768d unit vectors, 40 queries, `avx2-sq8`):**
 - `rms_cos_err`: **`0.000393`** · `max_cos_err`: **`0.001058`** · `Recall@10`: **`0.990`** · compression: **`3.82×`** (`0.767 MB` vs `2.93 MB` f32)
 
-| Cells | Indexed Entries | Needle Found | Ingest/cell | Hit p50 / p95 | SQ8 Vec RAM (vs f32) | Total Store RAM | Disk Journal |
-|---|---|---|---|---|---|---|---|
-| 100 | 200 | **True** | 0.0163 ms | **0.021 / 0.033 ms** | 0.08 MB (0.29 MB) | 0.16 MB | 0.13 MB |
-| 500 | 1,000 | **True** | 0.0146 ms | **0.072 / 0.088 ms** | 0.38 MB (1.46 MB) | 0.80 MB | 0.65 MB |
-| 2,000 | 4,000 | **True** | 0.0149 ms | **0.275 / 0.570 ms** | 1.53 MB (5.86 MB) | 3.21 MB | 2.63 MB |
-| 10,000 | 20,000 | **True** | 0.0177 ms | **1.343 / 2.485 ms** | **7.67 MB** (29.30 MB) | 16.09 MB | 13.16 MB |
-| **50,000** | **100,000** | **True** | **0.0184 ms** | **11.29 / 12.51 ms** | **38.34 MB** (146.48 MB) | **80.65 MB** | **66.04 MB** |
+| Cells | Indexed Entries | Needle Found | Ingest / cell | **ETMC v5 Hit p50 / p95** | ETMC v4 Hit p50 | SQ8 Vec RAM (vs f32) | Total Store RAM | Disk Journal |
+|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| 100 | 200 | **True** | 0.0190 ms | **0.086 / 0.111 ms** | 0.021 ms | 0.08 MB (0.29 MB) | 0.16 MB | 0.13 MB |
+| 500 | 1,000 | **True** | 0.0160 ms | **0.148 / 0.193 ms** | 0.072 ms | 0.38 MB (1.46 MB) | 0.80 MB | 0.65 MB |
+| 2,000 | 4,000 | **True** | 0.0164 ms | **0.196 / 0.322 ms** | 0.275 ms | 1.53 MB (5.86 MB) | 3.21 MB | 2.63 MB |
+| 10,000 | 20,000 | **True** | 0.0197 ms | **0.340 / 0.652 ms** | 1.343 ms | **7.67 MB** (29.30 MB) | 16.09 MB | 13.16 MB |
+| **50,000** | **100,000** | **True** | **0.0213 ms** | **2.514 / 2.695 ms** (**4.5× v4 / 8.1× v3**) | 11.29 ms | **38.34 MB** (146.48 MB) | **80.65 MB** | **66.04 MB** |
 
-*Incremental WAL flush at 10,000 cells:* `save_incremental()` p50 **`0.011 ms`** (p95 `0.019 ms`) vs full atomic `save()` **`40.40 ms`** (**`3,765.6×` faster**).
+*Incremental WAL flush at 10,000 cells:* `save_incremental()` p50 **`0.011 ms`** (p95 `0.015 ms`) vs full atomic `save()` **`40.64 ms`** (**`3,641.5×` faster**).
 
-## LongMemEval All-Model Comparison (n=12 Stratified, Strict `qwen2.5:7b` Judge)
+---
 
-| System | Reader | Extract | Det Exact | **Strict 7B Judge** | Ingest (s) | Answer (s) |
-|---|---|---|---|---|---|---|
-| **`contextmemory-edge` (ETMC v4)** | `qwen2.5:1.5b` | Zero-LLM | **0.417 (5/12)** | **0.667 (8/12)** | **27.9 s** | 70.8 s |
-| **`contextmemory-edge` (ETMC v4)** | **`gemma4:e2b`** (`think=False`) | Zero-LLM | **0.417 (5/12)** | **0.583 (7/12)** | **28.4 s** | **52.8 s** |
-| `contextmemory-edge` (ETMC v4) | `gemma4:e2b` (`--think`) | Zero-LLM | 0.417 (5/12) | 0.583 (7/12) | 31.8 s | 351.4 s |
-| `contextmemory` (ETMC v3) | `qwen2.5:1.5b` | `qwen2.5:7b` | 0.333 (4/12) | 0.583 (7/12) | 4922.8 s | 62.8 s |
-| `full-history` | `qwen2.5:1.5b` | None | 0.333 (4/12) | 0.583 (7/12) | 0.0 s | 738.0 s |
-| `hybrid-rag` | `qwen3.5:4b` | None | 0.417 (5/12) | 0.583 (7/12) | 22.2 s | 283.8 s |
-| `contextmemory-edge` (ETMC v4) | `qwen3.5:4b` | Zero-LLM | 0.333 (4/12) | 0.500 (6/12) | 27.9 s | 259.5 s |
-| `hybrid-rag` | `gemma4:e2b` | None | 0.250 (3/12) | 0.500 (6/12) | 19.4 s | 40.2 s |
-| `hybrid-rag` | `qwen2.5:1.5b` | None | 0.333 (4/12) | 0.333 (4/12) | 20.2 s | 61.8 s |
-| `contextmemory` (ETMC v2) | `qwen2.5:1.5b` | `qwen2.5:7b` | 0.083 (1/12) | 0.167 (2/12) | 3435.9 s | 29.8 s |
-| Supermemory (self-host) | `qwen2.5:1.5b` | `qwen2.5:7b` | 0.083 (1/12) | 0.083 (1/12) | 4446.0 s | 14.8 s |
+## Rig & Caveats
 
-## LoCoMo (Convo 0, 199 QA, Real Session Timestamps)
+| Field | Value |
+|---|---|
+| Hardware | AMD Ryzen 7 5700G (8C/16T), 32 GB RAM — **no GPU** |
+| OS / runtime | Debian Linux x86_64, Python 3.13.5, GCC 14.2.0, SIMD backend: **`avx2-sq8`** (ARM64 NEON/DotProd compiled & tested in CI) |
+| Edge / Local Models | `gemma4:e2b` (Ollama `v0.40.25` on `:11435`), `qwen2.5:7b` (local cross-family judge), `bge-base-en-v1.5` (768d embeddings) |
+| Frontier Models (LME-S) | `opencode-go/gpt-5.6-luna` (reader) + `opencode-go/deepseek-v4.1-flash#max` (independent cross-family judge) |
+| Third-Party Contender | Self-hosted `supermemory-server` `v0.0.8` + SDK `supermemory==3.62.0` (`0` timeouts / `0` failed docs) |
 
-| System | Reader | Ingest (s) | **Det Overall** | Det QA (cat 1–4) | **Det Adv (cat 5)** | 7B Judge Overall (QA / Adv) |
-|---|---|---|---|---|---|---|
-| **`contextmemory-edge` (ETMC v4)** | **`gemma4:e2b`** | **16 s** | **0.236 (47/199)** | 0.158 | **0.489 (23/47)** | — |
-| `contextmemory-edge` (ETMC v4) | `qwen2.5:1.5b` | **15 s** | 0.131 (26/199) | 0.145 | 0.085 | 0.261 (0.309 / 0.106) |
-| `contextmemory` (ETMC v3, pre-guard) | `qwen2.5:1.5b` | 3256 s | 0.151 (30/199) | **0.197** | 0.000 | 0.302 (**0.388** / 0.021) |
-| `hybrid-rag` (+ grounding guard) | `qwen2.5:1.5b` | 6 s | 0.156 (31/199) | **0.197** | 0.021 | — |
-| Pre-overhaul (2026-09-30) | `qwen2.5:1.5b` | — | 0.136 | 0.066 | 0.362 | — |
-| Supermemory (2026-09-29) | `qwen2.5:1.5b` | — | 0.111 | 0.072 | 0.234 | — |
-
-## Caveats
-
-- Small samples (`LME n=12`, `dims n=13`, 1 LoCoMo convo) on CPU-only hardware: directional, not statistically definitive.
-- Deterministic core latency (`bench_edge_cpu.py`, zero LLM calls) is always reported separately from reader/judge/embedding wall-clock time.
-- `gemma4:e2b` requires Ollama newer than `0.30.7` (run on user-space Ollama `v0.40.25`, port `11435`).
-- ARM64 NEON/DotProd code paths (`core/src/index.cpp`) have not yet been timed on physical ARM64 hardware.
+- **Caveats:** LLM-judged subsets (`LME-S n=30`, `LME-Oracle n=12`, `BEAM-100K` convo 1 = 20 probes, `LoCoMo` convo 0 = 199 QA) are directional; the full-dataset retrieval sweeps (`500/500` LongMemEval-S + `10/10` LoCoMo = `2,448` evidenced questions) validate 100% of both official datasets without subsampling. Deterministic C++ timings are always reported separately from LLM timings, and external vendor cloud self-reports are never mixed into head-to-head tables.
 
 ## Reproduce
 
 ```bash
-uv run contextmemory doctor
-uv run python benchmarks/bench_edge_cpu.py --json-out benchmarks/results/edge_cpu_v4.json
-uv run contextmemory dims --system contextmemory-edge \
-  --reader-api-base http://127.0.0.1:11435 --reader-model gemma4:e2b
-uv run python benchmarks/run_official.py longmemeval --n 12 \
-  --systems contextmemory-edge hybrid-rag --judge \
-  --reader-base-url http://127.0.0.1:11435 --reader-model gemma4:e2b \
-  --judge-base-url http://localhost:11434 --judge-model qwen2.5:7b
+./scripts/verify.sh
+uv run python benchmarks/bench_edge_cpu.py --json-out benchmarks/results/edge_cpu_v5.json
+uv run python benchmarks/run_official.py longmemeval --dataset s --n 30 --judge --workers 6 \
+  --systems contextmemory-edge contextmemory-frontier hybrid-rag \
+  --reader-model <reader> --judge-model <judge>
 uv run python benchmarks/run_official.py locomo --convos 0 \
   --systems contextmemory-edge \
-  --reader-base-url http://127.0.0.1:11435 --reader-model gemma4:e2b
+  --reader-base-url http://127.0.0.1:11435 --reader-model gemma4:e2b \
+  --judge-base-url http://localhost:11434 --judge-model qwen2.5:7b
+uv run --with pandas --with pyarrow python benchmarks/run_official.py beam \
+  --bucket 100K --convos 0 --systems contextmemory-edge recency-8k \
+  --reader-base-url http://127.0.0.1:11435 --reader-model gemma4:e2b \
+  --judge-base-url http://localhost:11434 --judge-model qwen2.5:7b
 ```
 
-## Historical runs
+## Historical Progression
 
-| Date | Suite | Result |
+| Date | Milestone | Result |
 |---|---|---|
-| 2026-09-07 | bench (Windows) | ingest p50 0.079 ms, answer p50 0.129 ms |
-| 2026-09-29 | head-to-head, pre-fix | LME 1.5B 0.083 · LoCoMo 0.186 · dims evo 0.400 / fgt 0.333 |
-| 2026-09-30 | extraction windowing | LME 1.5B 0.583 · LoCoMo 0.136 (qa 0.066) · dims evo 0.400 / fgt 0.333 |
-| 2026-12-22 | flagship overhaul (ETMC v2) | LME 1.5B 0.583 / 7B 0.167 · dims 13/13 · 10K-cell p50 1.75 ms |
-| 2026-12-23 | ETMC v3 | LME 7B 0.583 (+25 pts vs RAG, 7× SM) · dims 13/13 · 50K-cell p50 20.38 ms |
-| **2026-12-23** | **ETMC v4 Edge CPU-Only** | **LME 7B 0.667 (`qwen2.5:1.5b`, 27.9s) / 0.583 (`gemma4:e2b`, 52.8s ans) · LoCoMo `0.236` (`adv 0.489`, 16s ingest) · dims 13/13 · SQ8 3.82× RAM · 50K-cell p50 11.29 ms · WAL 0.011 ms** |
-| **2026-12-25** | **`gemma4:e2b` vs Supermemory (`deepseek-v4.1-flash#max` judge)** | **LME `0.5833` (7/12, 26.6s ing) vs SM `0.4167` (5/12, 1645.2s ing, 0 timeouts) · Det `0.417` vs `0.083` · `dims` `13/13` vs `8/13`** |
+| 2026-09-29 | Pre-overhaul baseline | LME 1.5B `0.083` · LoCoMo `0.186` · `dims` evo `0.400` / fgt `0.333` |
+| 2026-12-22 | ETMC v2 flagship overhaul | LME 1.5B `0.583` / 7B `0.167` · `dims` `13/13` · 10K-cell p50 `1.75 ms` |
+| 2026-12-23 | ETMC v3 | LME 7B `0.583` (+25 pts vs RAG, 7× SM) · `dims` `13/13` · 50K-cell p50 `20.38 ms` |
+| 2026-12-23 | ETMC v4 Edge CPU-Only | LME 7B `0.667` (1.5B) / `0.583` (`gemma4:e2b`) · LoCoMo `0.236` det (`0.352` 7B judge) · SQ8 `3.82×` · 50K-cell p50 `11.29 ms` · WAL `0.011 ms` |
+| **2026-12-25** | **ETMC v5 (`v0.5.0`) Frontier & Edge SOTA** | **LME-S Frontier `0.9333` (28/30, 5/6 cats `100%`, +10 pts vs `hybrid-rag`) · Full 500-Q LME-S zero-LLM recall `98.09%` any / `94.89%` ALL (+11.5 pts) · Full 10-convo LoCoMo recall `92.06%` any / `83.37%` ALL (10–0 sweep) · Edge `gemma4:e2b` LME-Oracle `0.9167` (2.20× SM) · LoCoMo `0.5226` 7B judge (`0.5789` QA, `0.703` temporal, `0.317` det = 2.86× SM) · BEAM-100K `0.4592` (`2.53×` long-horizon vs `recency-8k`) · `dims` `13/13` · 50K-cell p50 `2.514 ms` (`4.5×` v4 / `8.1×` v3)** |
