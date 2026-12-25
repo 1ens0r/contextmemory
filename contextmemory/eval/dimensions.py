@@ -90,7 +90,7 @@ def is_abstention(hypothesis: str) -> bool:
     (a fabricated answer contains none of these markers).
     """
     hyp = hypothesis.lower()
-    hyp = hyp.replace("'", "")
+    hyp = hyp.replace("'", "").replace("\u2019", "").replace("\u2018", "")
     hyp = re.sub(r"\s+", " ", hyp).strip()
     if not hyp:
         return False

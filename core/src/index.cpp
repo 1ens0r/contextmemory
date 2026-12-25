@@ -158,7 +158,10 @@ std::vector<std::string> tokenize_bm25(std::string_view text) {
     for (auto& tok : base) {
         std::string stem = stem_token(tok);
         out.push_back(tok);
-        if (stem.size() >= 3 && stem != tok) {
+        // Always emit the prefixed stem token so base forms ("prefer",
+        // "album", "bake") match inflected forms ("prefers", "albums",
+        // "baking") while exact matches earn BOTH exact + stem IDF.
+        if (stem.size() >= 3) {
             std::string marked;
             marked.reserve(stem.size() + 1);
             marked.push_back('\x01');
@@ -288,11 +291,55 @@ inline int32_t dot_i8_scalar(const int8_t* a, const int8_t* b, size_t n) {
 #if defined(CMCORE_RUNTIME_AVX2)
 // Quantized values are strictly clamped to [-127, 127], so _mm256_sign_epi8(va, va)
 // yields |va| in [0, 127] without ever overflowing INT8_MIN (-128).
+// 4x unrolled accumulators saturate both 256-bit SIMD pipes on Zen 3/4 & Intel.
 __attribute__((target("avx2")))
 static int32_t dot_i8_avx2(const int8_t* a, const int8_t* b, size_t n) {
     const __m256i ones = _mm256_set1_epi16(1);
-    __m256i acc = _mm256_setzero_si256();
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+    __m256i acc2 = _mm256_setzero_si256();
+    __m256i acc3 = _mm256_setzero_si256();
     size_t i = 0;
+    for (; i + 128 <= n; i += 128) {
+        const __m256i va0 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(a + i));
+        const __m256i vb0 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(b + i));
+        const __m256i va1 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(a + i + 32));
+        const __m256i vb1 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(b + i + 32));
+        const __m256i va2 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(a + i + 64));
+        const __m256i vb2 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(b + i + 64));
+        const __m256i va3 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(a + i + 96));
+        const __m256i vb3 = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(b + i + 96));
+        acc0 = _mm256_add_epi32(
+            acc0, _mm256_madd_epi16(
+                      _mm256_maddubs_epi16(_mm256_sign_epi8(va0, va0),
+                                           _mm256_sign_epi8(vb0, va0)),
+                      ones));
+        acc1 = _mm256_add_epi32(
+            acc1, _mm256_madd_epi16(
+                      _mm256_maddubs_epi16(_mm256_sign_epi8(va1, va1),
+                                           _mm256_sign_epi8(vb1, va1)),
+                      ones));
+        acc2 = _mm256_add_epi32(
+            acc2, _mm256_madd_epi16(
+                      _mm256_maddubs_epi16(_mm256_sign_epi8(va2, va2),
+                                           _mm256_sign_epi8(vb2, va2)),
+                      ones));
+        acc3 = _mm256_add_epi32(
+            acc3, _mm256_madd_epi16(
+                      _mm256_maddubs_epi16(_mm256_sign_epi8(va3, va3),
+                                           _mm256_sign_epi8(vb3, va3)),
+                      ones));
+    }
+    __m256i acc = _mm256_add_epi32(_mm256_add_epi32(acc0, acc1),
+                                   _mm256_add_epi32(acc2, acc3));
     for (; i + 32 <= n; i += 32) {
         const __m256i va = _mm256_loadu_si256(
             reinterpret_cast<const __m256i*>(a + i));
@@ -523,6 +570,44 @@ float VectorIndex::similarity(uint64_t fact_id,
            scales_[idx] * qv.scale;
 }
 
+namespace {
+
+inline bool heap_worse(const std::pair<uint64_t, float>& a,
+                       const std::pair<uint64_t, float>& b) {
+    // Min-heap comparator: root is the worst item currently kept (lowest score,
+    // or largest id on tie) so deterministic ordering matches full sort.
+    if (a.second != b.second) return a.second > b.second;
+    return a.first < b.first;
+}
+
+inline void push_top_k(std::vector<std::pair<uint64_t, float>>& heap,
+                       size_t k, uint64_t id, float score) {
+    if (heap.size() < k) {
+        heap.emplace_back(id, score);
+        if (heap.size() == k) {
+            std::make_heap(heap.begin(), heap.end(), heap_worse);
+        }
+        return;
+    }
+    const auto& worst = heap.front();
+    if (score > worst.second ||
+        (score == worst.second && id < worst.first)) {
+        std::pop_heap(heap.begin(), heap.end(), heap_worse);
+        heap.back() = {id, score};
+        std::push_heap(heap.begin(), heap.end(), heap_worse);
+    }
+}
+
+inline void finalize_top_k(std::vector<std::pair<uint64_t, float>>& out) {
+    std::sort(out.begin(), out.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.second != b.second) return a.second > b.second;
+                  return a.first < b.first;
+              });
+}
+
+}  // namespace
+
 std::vector<std::pair<uint64_t, float>> VectorIndex::top_k(
     std::span<const float> query,
     std::span<const uint64_t> candidates,
@@ -535,55 +620,108 @@ std::vector<std::pair<uint64_t, float>> VectorIndex::top_k(
     if (qv.scale <= 0.0f) return out;
     const int8_t* qptr = qv.q.data();
     const float qscale = qv.scale;
+    const size_t n = ids_.size();
+    const size_t k = std::min(top_k, n);
+    out.reserve(k);
 
     if (candidates.empty()) {
-        // Sequential streaming scan over contiguous SQ8 buffer (4x fewer cache lines).
-        out.reserve(ids_.size());
-        for (size_t i = 0; i < ids_.size(); ++i) {
-            const float sc = scales_[i] * qscale;
-            out.emplace_back(
-                ids_[i],
-                static_cast<float>(dot_i8(qflat_.data() + i * dim_, qptr, dim_)) * sc);
-        }
-    } else if (candidates.size() * 2 >= ids_.size()) {
-        // Majority of store eligible: linear sequential scan preserves prefetching.
-        std::unordered_set<uint64_t> allow(candidates.begin(), candidates.end());
-        out.reserve(candidates.size());
-        for (size_t i = 0; i < ids_.size(); ++i) {
-            if (allow.find(ids_[i]) != allow.end()) {
-                const float sc = scales_[i] * qscale;
-                out.emplace_back(
-                    ids_[i],
-                    static_cast<float>(dot_i8(qflat_.data() + i * dim_, qptr, dim_)) * sc);
+        // Pure branchless sequential streaming scan over contiguous SQ8 buffer.
+        const int8_t* base = qflat_.data();
+        const float* scs = scales_.data();
+        const uint64_t* idp = ids_.data();
+        for (size_t i = 0; i < n; ++i) {
+#if defined(__GNUC__) || defined(__clang__)
+            if (i + 4 < n) {
+                __builtin_prefetch(base + (i + 4) * dim_, 0, 0);
             }
+#endif
+            const float sim =
+                static_cast<float>(dot_i8(base + i * dim_, qptr, dim_)) *
+                (scs[i] * qscale);
+            push_top_k(out, k, idp[i], sim);
+        }
+    } else if (candidates.size() * 2 >= n) {
+        // Majority of store eligible: build compact L1/L2 flat byte mask
+        // instead of allocating a 50K-node unordered_set.
+        std::vector<uint8_t> allow(n, 0);
+        for (uint64_t fid : candidates) {
+            auto it = index_of_.find(fid);
+            if (it != index_of_.end()) allow[it->second] = 1;
+        }
+        const int8_t* base = qflat_.data();
+        const float* scs = scales_.data();
+        const uint64_t* idp = ids_.data();
+        for (size_t i = 0; i < n; ++i) {
+            if (!allow[i]) continue;
+#if defined(__GNUC__) || defined(__clang__)
+            if (i + 4 < n) {
+                __builtin_prefetch(base + (i + 4) * dim_, 0, 0);
+            }
+#endif
+            const float sim =
+                static_cast<float>(dot_i8(base + i * dim_, qptr, dim_)) *
+                (scs[i] * qscale);
+            push_top_k(out, k, idp[i], sim);
         }
     } else {
-        out.reserve(candidates.size());
+        const int8_t* base = qflat_.data();
+        const float* scs = scales_.data();
         for (uint64_t fid : candidates) {
             auto it = index_of_.find(fid);
             if (it == index_of_.end()) continue;
             const size_t idx = static_cast<size_t>(it->second);
-            const float sc = scales_[idx] * qscale;
-            out.emplace_back(
-                fid,
-                static_cast<float>(dot_i8(qflat_.data() + idx * dim_, qptr, dim_)) * sc);
+            const float sim =
+                static_cast<float>(dot_i8(base + idx * dim_, qptr, dim_)) *
+                (scs[idx] * qscale);
+            push_top_k(out, k, fid, sim);
         }
     }
 
-    if (out.size() > top_k) {
-        std::nth_element(out.begin(), out.begin() + top_k, out.end(),
-                          [](const auto& a, const auto& b) {
-                              if (a.second != b.second)
-                                  return a.second > b.second;
-                              return a.first < b.first;
-                          });
-        out.resize(top_k);
+    finalize_top_k(out);
+    return out;
+}
+
+std::vector<std::pair<uint64_t, float>> VectorIndex::top_k_excluding(
+    std::span<const float> query,
+    const std::unordered_set<uint64_t>& excluded,
+    size_t top_k) const {
+    if (excluded.empty()) {
+        return this->top_k(query, {}, top_k);
     }
-    std::sort(out.begin(), out.end(),
-              [](const auto& a, const auto& b) {
-                  if (a.second != b.second) return a.second > b.second;
-                  return a.first < b.first;
-              });
+    std::vector<std::pair<uint64_t, float>> out;
+    if (dim_ == 0 || query.size() != dim_ || ids_.empty() || top_k == 0) {
+        return out;
+    }
+    const auto qv = quantize_vec(query);
+    if (qv.scale <= 0.0f) return out;
+    const int8_t* qptr = qv.q.data();
+    const float qscale = qv.scale;
+    const size_t n = ids_.size();
+    const size_t k = std::min(top_k, n);
+    out.reserve(k);
+
+    // Mark only excluded slots in O(|excluded|) — zero hash lookups in loop!
+    std::vector<uint8_t> skip(n, 0);
+    for (uint64_t eid : excluded) {
+        auto it = index_of_.find(eid);
+        if (it != index_of_.end()) skip[it->second] = 1;
+    }
+    const int8_t* base = qflat_.data();
+    const float* scs = scales_.data();
+    const uint64_t* idp = ids_.data();
+    for (size_t i = 0; i < n; ++i) {
+        if (skip[i]) continue;
+#if defined(__GNUC__) || defined(__clang__)
+        if (i + 4 < n) {
+            __builtin_prefetch(base + (i + 4) * dim_, 0, 0);
+        }
+#endif
+        const float sim =
+            static_cast<float>(dot_i8(base + i * dim_, qptr, dim_)) *
+            (scs[i] * qscale);
+        push_top_k(out, k, idp[i], sim);
+    }
+    finalize_top_k(out);
     return out;
 }
 

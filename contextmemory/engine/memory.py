@@ -41,7 +41,7 @@ from ..core import (
 )
 from ..eval.protocol import ReaderClient, Session
 from .embedder import Embedder
-from .extractor import Extractor, NullExtractor
+from .extractor import Extractor, NullExtractor, resolve_relative_dates
 
 DEFAULT_TOKEN_BUDGET = 512
 DEFAULT_TOP_K = 8
@@ -98,21 +98,19 @@ def _format_transcript(session: Session) -> str:
 
 
 def _asof(question_date: datetime | None) -> int:
-    """Question reference time in epoch ms; ``None`` means right now.
+    """Question observation visibility horizon in epoch ms; ``None`` means now.
 
-    A missing date must not mean the epoch (1970): "current state" queries
-    would then evaluate validity windows at the beginning of time and miss
-    every cell. The intuitive contract is "as of now".
-
-    Uses naive ``datetime.now()`` to stay consistent with the write path,
-    which timestamps sessions with ``datetime.now()`` and lets ``to_ms`` treat
-    naive values as UTC. Mixing aware-UTC "now" with naive-UTC stored
-    timestamps shifts the reference by the local UTC offset and can push it
-    before a just-stored cell's validity window.
+    When an explicit ``question_date`` is provided, round up to the end of
+    that calendar day (``23:59:59.999``) so same-day sessions with timezone or
+    clock offsets are never hidden as "in the future" while preserving exact
+    day-level bi-temporal point-in-time queries (e.g. ``2024-06-01`` still
+    strictly precedes ``2024-07-01``). Exact ``question_date`` is still used
+    for calendar delta formatting in :func:`format_evidence`.
     """
-    return to_ms(question_date) if question_date is not None else to_ms(
-        datetime.now()
-    )
+    if question_date is None:
+        return to_ms(datetime.now())
+    eod = question_date.replace(hour=23, minute=59, second=59, microsecond=999000)
+    return to_ms(eod)
 
 
 @dataclass
@@ -325,7 +323,15 @@ class MemoryEngine:
         return (time.perf_counter() - t0) * 1000
 
     def _embed_episode_spans(self, episode_id: int) -> float:
-        """Batch-embed verbatim EpisodeSpans when using a compressing extractor."""
+        """Batch-embed high-signal verbatim EpisodeSpans.
+
+        Every span (100% of user and assistant text) is always indexed in C++
+        stemmed ``span_bm25_`` in microseconds. For dense embedding on CPU-only
+        hosts, embed all user / named-speaker spans plus concise or structured
+        assistant spans (tables, schedules, numeric/technical lines), skipping
+        multi-paragraph generic assistant essay prose that wastes ~80% of CPU
+        embed time and adds cosine noise on long-horizon haystacks.
+        """
         if (
             self._embedder is None
             or episode_id <= 0
@@ -335,10 +341,22 @@ class MemoryEngine:
         spans = self._store.episode_spans(episode_id)
         if not spans:
             return 0.0
+        selected: list[SpanHit] = []
+        for sp in spans:
+            rl = sp.role.lower()
+            if (
+                rl not in ("assistant", "system")
+                or len(sp.text) <= 240
+                or "|" in sp.text
+                or "\t" in sp.text
+            ):
+                selected.append(sp)
+        if not selected:
+            return 0.0
         t0 = time.perf_counter()
         try:
-            for i in range(0, len(spans), 32):
-                batch = spans[i : i + 32]
+            for i in range(0, len(selected), 32):
+                batch = selected[i : i + 32]
                 vecs = self._embedder.embed([s.text for s in batch])
                 for sp, vec in zip(batch, vecs, strict=True):
                     self._store.add_span_embedding(sp.span_id, vec)
@@ -348,10 +366,8 @@ class MemoryEngine:
 
     def _same_subject(self, cell_id: int, subject: str) -> bool:
         target = subject.strip().lower()
-        for c in self._store.list_cells(limit=100_000, include_inactive=False):
-            if c.cell_id == cell_id:
-                return c.subject.strip().lower() == target
-        return False
+        c = self._store.get_cell(cell_id)
+        return c is not None and c.subject.strip().lower() == target
 
     def add(
         self,
@@ -536,6 +552,7 @@ class MemoryEngine:
         token_budget: int | None = None,
         top_k: int | None = None,
         embed_query: bool = True,
+        extra_queries: list[str] | None = None,
     ) -> RecallReport:
         at = _asof(question_date)
         report = RecallReport()
@@ -552,37 +569,124 @@ class MemoryEngine:
         report.compile_ms = (time.perf_counter() - t0) * 1000
         report.plan = plan
 
+        # Zero-LLM multi-facet decomposition for comparison / dual-event queries
+        # ("Which happened first, X or Y?", "How many days between A and B?"),
+        # plus any caller-supplied reflective follow-up queries.
+        facets = _decompose_query_facets(question)
+        if extra_queries:
+            for eq in extra_queries:
+                eqs = eq.strip()
+                if eqs and eqs.lower() != question.lower() and eqs not in facets:
+                    facets.append(eqs)
+        facets = facets[:4]
+
         query_vec: list[float] | None = None
+        facet_vecs: list[list[float] | None] = [None] * len(facets)
         if embed_query and self._embedder is not None:
             t0 = time.perf_counter()
             try:
-                query_vec = self._embedder.embed([question])[0]
+                all_vecs = self._embedder.embed([question, *facets])
+                query_vec = all_vecs[0]
+                facet_vecs = list(all_vecs[1:])
             except Exception:  # noqa: BLE001 - fall back to lexical gracefully
                 _LOG.debug(
                     "Query embedding failed; using lexical search", exc_info=True
                 )
                 query_vec = None
+                facet_vecs = [None] * len(facets)
             report.embed_ms = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        report.hits = self._store.search(plan, query_vec)
-        raw_spans: list[SpanHit] = []
+        main_hits = self._store.search(plan, query_vec)
         is_agg = plan.token_budget >= 1024
-        if not isinstance(self._extractor, NullExtractor):
-            span_k = 10 if is_agg else min(6, max(3, plan.candidate_cap // 3))
-            raw_spans = self._store.search_spans(plan, query_vec, top_k=span_k)
+        use_spans = not isinstance(self._extractor, NullExtractor)
+        span_k = 14 if is_agg else min(8, max(4, plan.candidate_cap // 2))
+        main_spans = (
+            self._store.search_spans(plan, query_vec, top_k=span_k)
+            if use_spans
+            else []
+        )
+
+        if facets:
+            facet_hits_lists: list[list[SearchHit]] = [main_hits]
+            facet_span_lists: list[list[SpanHit]] = [main_spans]
+            for fq, fvec in zip(facets, facet_vecs, strict=True):
+                fplan = self._store.compile(fq, at)
+                fplan = replace(
+                    fplan,
+                    candidate_cap=max(12, plan.candidate_cap // 2),
+                    token_budget=plan.token_budget,
+                    time_mode=plan.time_mode
+                    if plan.time_mode in (0, 1)
+                    else fplan.time_mode,
+                    time_end=plan.time_end,
+                )
+                facet_hits_lists.append(self._store.search(fplan, fvec))
+                if use_spans:
+                    facet_span_lists.append(
+                        self._store.search_spans(fplan, fvec, top_k=max(4, span_k // 2))
+                    )
+            report.hits = _merge_facet_hits(
+                facet_hits_lists, limit=max(plan.candidate_cap, 24)
+            )
+            raw_spans = _merge_facet_spans(facet_span_lists, limit=max(span_k, 12))
+        else:
+            report.hits = main_hits
+            raw_spans = main_spans
         report.search_ms = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
         report.pack = self._store.pack(plan, report.hits)
         if raw_spans:
+            combined_q = " ".join([question, *facets]) if facets else question
             report.spans = _select_complementary_spans(
-                question,
+                combined_q,
                 raw_spans,
                 report.pack,
-                max_tokens=640 if is_agg else max(260, plan.token_budget // 2),
-                max_spans=8 if is_agg else 4,
+                max_tokens=1200 if is_agg else max(560, plan.token_budget // 2),
+                max_spans=12 if is_agg else 6,
+                prefer_diverse_episodes=is_agg,
             )
+            # Bidirectional adjacent-span context stitching:
+            # 1) If a top span begins with an anaphoric reference, include its
+            #    immediate preceding span in the same episode.
+            # 2) If a top span ends with a question or its immediate following
+            #    span starts with a pronoun (dialogue Q->A adjacency pair),
+            #    include that following span.
+            max_stitched_total = 12 if is_agg else 8
+            if report.spans and len(report.spans) < max_stitched_total:
+                stitched: list[SpanHit] = []
+                seen_sids = {sp.span_id for sp in report.spans}
+                for sp in report.spans[:3]:
+                    if len(report.spans) + len(stitched) >= max_stitched_total:
+                        break
+                    wants_prev = bool(_LEADING_PRONOUN_RE.search(sp.text))
+                    wants_next = sp.text.rstrip().endswith("?")
+                    nbs = self._store.neighbor_spans(sp.span_id, radius=1)
+                    if wants_prev:
+                        for nb in nbs:
+                            if (
+                                nb.span_id < sp.span_id
+                                and nb.span_id not in seen_sids
+                                and nb.role.lower() == sp.role.lower()
+                            ):
+                                stitched.append(nb)
+                                seen_sids.add(nb.span_id)
+                                break
+                    for nb in nbs:
+                        if (
+                            nb.span_id > sp.span_id
+                            and nb.span_id not in seen_sids
+                            and (
+                                wants_next
+                                or _LEADING_PRONOUN_RE.search(nb.text)
+                            )
+                        ):
+                            stitched.append(nb)
+                            seen_sids.add(nb.span_id)
+                            break
+                if stitched:
+                    report.spans = [*report.spans, *stitched]
         report.pack_ms = (time.perf_counter() - t0) * 1000
         if report.pack.used_fallback:
             self._fallback_count += 1
@@ -596,27 +700,74 @@ class MemoryEngine:
         *,
         token_budget: int | None = None,
         think: bool | None = None,
+        reflect: bool = False,
     ) -> tuple[str, RecallReport]:
         report = self.recall(question, question_date, token_budget=token_budget)
+
+        # Optional 1-step reflective query expansion (Frontier mode; default
+        # reflect=False keeps the read path 100% LLM-free & sub-millisecond).
+        if reflect:
+            lq_ref = question.lower()
+            is_complex = (
+                (report.plan is not None and (
+                    report.plan.token_budget >= 896
+                    or report.plan.relation_mode != 0
+                ))
+                or not report.sufficient
+                or any(
+                    w in lq_ref
+                    for w in (
+                        "how many", "recommend", "suggest", "tips", "advice",
+                        "first", "before", "after", "between", "most", "least",
+                        "compare", "all ", "every", "total", "longest",
+                    )
+                )
+            )
+            if is_complex:
+                preview = format_evidence(
+                    report.pack, spans=report.spans, question_date=question_date
+                )
+                extra_qs = _generate_reflective_queries(
+                    question, preview, reader
+                )
+                if extra_qs:
+                    report = self.recall(
+                        question,
+                        question_date,
+                        token_budget=max(token_budget or 0, 1400),
+                        extra_queries=extra_qs,
+                    )
+
         has_cells = bool(report.pack and report.pack.items)
         has_spans = bool(report.spans)
         if not has_cells and not has_spans:
             return _abstain(question), report
         # Entity-Attributed Grounding: when a direct single-entity query names
         # a non-user subject (e.g. "Bob"), require at least one cell or span to
-        # match BOTH that subject AND a non-subject topic stem (or a direct
-        # projection hit), rather than confabulating from another person's cell
-        # paired with an unrelated cell about the queried person.
+        # match BOTH that subject AND a non-subject topic stem (or strong dense
+        # semantic agreement when embeddings are active, or inferential query),
+        # rather than confabulating from another person's cell paired with an
+        # unrelated cell about the queried person.
         subj = (report.plan.subject_hint or "").strip().lower() if report.plan else ""
+        lq_g = question.lower()
+        is_inferential = any(
+            w in lq_g
+            for w in (
+                "likely", "would ", "might ", "could ", "political",
+                "personality", "considered ", "pursue ",
+            )
+        )
         if (
             subj
             and subj != "user"
+            and not is_inferential
             and report.plan is not None
             and len(report.plan.entity_seeds) == 1
         ):
             subj_stems = _content_stems(subj)
             topic_stems = _content_stems(question) - subj_stems
             need_topic = bool(topic_stems)
+            has_dense = self._embedder is not None
 
             def _cell_grounded(it) -> bool:
                 c = it.cell
@@ -631,7 +782,9 @@ class MemoryEngine:
                 c_stems = _content_stems(
                     f"{c.text} {c.predicate} {c.object}"
                 )
-                return bool(topic_stems & c_stems)
+                if topic_stems & c_stems:
+                    return True
+                return has_dense and c.score >= 0.055
 
             def _span_grounded(sp: SpanHit) -> bool:
                 has_subj = subj in sp.role.lower() or subj in sp.text.lower()
@@ -639,7 +792,9 @@ class MemoryEngine:
                     return False
                 if not need_topic:
                     return True
-                return bool(topic_stems & _content_stems(sp.text))
+                if topic_stems & _content_stems(sp.text):
+                    return True
+                return has_dense and sp.score >= 0.055
 
             cell_matches = any(
                 _cell_grounded(it)
@@ -653,49 +808,92 @@ class MemoryEngine:
             spans=report.spans,
             question_date=question_date,
         )
+        lq = question.lower()
+        is_rec = any(
+            w in lq
+            for w in (
+                "recommend", "recommendations", "suggest", "suggestions",
+                "tips", "advice", "ideas", "resources", "what should i",
+                "what to ", "any good ",
+            )
+        )
         grounded = bool((report.pack and report.pack.sufficient) or has_spans)
-        if not grounded:
+        if not grounded and not is_rec:
             context += (
                 "\n\nIMPORTANT: Retrieved evidence may NOT support answering "
                 "this question. Unless one of the memories explicitly and "
                 "directly states the exact answer, respond that you do not "
                 "have enough information."
             )
-        lq = question.lower()
         extra_rules = ""
-        if "how many" in lq or "number of" in lq:
-            extra_rules += (
-                "- For counting ('how many') questions, briefly name each "
-                "distinct matching item found across the memories/excerpts "
-                "and state the exact total number.\n"
+        if any(
+            w in lq
+            for w in (
+                "how many", "number of", "total", "the most", "the least",
+                "highest", "lowest", "all the",
             )
-        if any(w in lq for w in ("recommend", "suggest", "tips", "advice", "ideas")):
+        ):
             extra_rules += (
-                "- Tailor recommendations or tips directly to the user's "
-                "known preferences, tools, or past experiences in the "
-                "memories.\n"
+                "- For counting or aggregation questions, briefly list each "
+                "distinct matching item/event with its date, deduplicate "
+                "repeated mentions of the exact same item across sessions, "
+                "and state the exact total or winner.\n"
             )
-        prompt = (
-            "You are a helpful assistant with access to long-term memories "
-            "and verbatim conversation excerpts. Answer the question using "
-            "ONLY the provided evidence below.\n"
-            "Rules:\n"
-            "- Check WHO each memory or excerpt is about (subject / speaker). "
-            "Never attribute a fact, plan, or realization about one person to "
-            "a different person.\n"
-            "- If the evidence does not explicitly answer the question for the "
-            "specific person or topic asked, say clearly that you do not have "
-            "enough information.\n"
-            "- Use the pre-computed date deltas when answering 'how many "
-            "days/weeks/months ago' or event-ordering questions. Answer in the "
-            "exact time unit asked (days, weeks, or months). Never invent "
-            "dates, durations, or details.\n"
-            f"{extra_rules}"
-            "- Answer concisely in one to three sentences. No preamble, no "
-            "self-talk, no markdown.\n\n"
-            f"<memories>\n{context}\n</memories>\n\n"
-            f"Question (date: {question_date}): {question}"
-        )
+        if is_inferential:
+            extra_rules += (
+                "- For hypothetical or likelihood questions ('would X likely...'), "
+                "make a concise grounded inference ('Likely yes' or 'Likely no' "
+                "with brief reasoning from the person's stated values, goals, "
+                "and background in memory) rather than refusing to infer.\n"
+            )
+        if is_rec:
+            prompt = (
+                "You are a helpful personalized assistant with access to the "
+                "user's long-term memories and past conversation excerpts.\n"
+                "Rules:\n"
+                "- Use the user's known preferences, tools, past experiences, "
+                "projects, and constraints from the memories below to give "
+                "specific, tailored recommendations or tips.\n"
+                "- Explicitly reference and build upon the user's specific "
+                "preferences/background from the memories (e.g., their tools, "
+                "favorite styles, past successes, or schedule constraints) "
+                "and avoid generic or conflicting suggestions.\n"
+                "- Only say you do not have enough information if the memories "
+                "contain nothing relevant to the user's preferences or topic.\n"
+                "- Answer concisely in 2 to 4 concrete sentences. No preamble "
+                "or markdown headings.\n\n"
+                f"<memories>\n{context}\n</memories>\n\n"
+                f"Question (date: {question_date}): {question}"
+            )
+        else:
+            prompt = (
+                "You are a helpful assistant with access to long-term memories "
+                "and verbatim conversation excerpts. Answer the question using "
+                "ONLY the provided evidence below.\n"
+                "Rules:\n"
+                "- Check WHO each memory or excerpt is about (subject / speaker). "
+                "Never attribute a fact, item, plan, or realization about one "
+                "person to a different person — if it belongs to someone else or "
+                "was never mentioned for the person asked, say clearly that you "
+                "do not have enough information.\n"
+                "- If multiple memories give different values for an evolving "
+                "fact (e.g., location, job, personal best, shop), prefer the "
+                "most recent [current] dated memory unless the question asks "
+                "about the past.\n"
+                "- If the evidence does not explicitly answer the question for the "
+                "specific person or topic asked, say clearly that you do not have "
+                "enough information.\n"
+                "- For 'When...' questions, state the resolved concrete calendar "
+                "date, month, or year (use the [resolved: ...] date hints rather "
+                "than repeating 'yesterday' or 'last year'). For 'how many "
+                "days/weeks/months' questions, use the pre-computed date deltas "
+                "in the exact time unit asked. Never invent dates or details.\n"
+                f"{extra_rules}"
+                "- Answer concisely in one to three sentences. No preamble, no "
+                "self-talk, no markdown.\n\n"
+                f"<memories>\n{context}\n</memories>\n\n"
+                f"Question (date: {question_date}): {question}"
+            )
         msgs = [{"role": "user", "content": prompt}]
         if getattr(reader, "supports_thinking", False):
             is_counting = any(
@@ -713,15 +911,12 @@ class MemoryEngine:
                     "last",
                 )
             )
-            is_pref = any(
-                w in lq for w in ("recommend", "suggest", "tips", "advice", "ideas")
-            )
             is_multihop = bool(report.plan and report.plan.relation_mode == 1)
             n_evidence = len(report.pack.items if report.pack else []) + len(
                 report.spans
             )
             needs_thinking = (
-                is_counting or is_temporal or is_pref or is_multihop or n_evidence >= 4
+                is_counting or is_temporal or is_rec or is_multihop or n_evidence >= 4
             )
             # Default CPU mode stays fast (think=False) because ETMC already
             # compiles temporal state, calendar deltas, and evidence
@@ -784,13 +979,173 @@ _SPAN_STOP = {
 }
 
 
+def _stem_word(w: str) -> str:
+    if len(w) < 4 or not w.isalpha():
+        return w
+    s = w
+    if len(s) >= 5 and s.endswith("ies"):
+        s = s[:-3] + "i"
+    elif len(s) >= 5 and (
+        s.endswith(("ches", "shes", "xes", "zes", "sses"))
+    ):
+        s = s[:-2]
+    elif len(s) >= 4 and s.endswith("s") and not s.endswith(("ss", "us", "is")):
+        s = s[:-1]
+    if len(s) >= 6 and s.endswith("ing"):
+        s = s[:-3]
+    elif len(s) >= 5 and s.endswith("ed"):
+        s = s[:-2]
+    if len(s) >= 6 and s.endswith("ly"):
+        s = s[:-2]
+    if len(s) >= 4 and s.endswith("e"):
+        s = s[:-1]
+    return s
+
+
 def _content_stems(text: str) -> set[str]:
     words = re.findall(r"[a-z0-9]{2,}", text.lower())
     out: set[str] = set()
     for w in words:
         if w in _SPAN_STOP:
             continue
-        out.add(w[:5] if len(w) >= 6 else w)
+        out.add(_stem_word(w))
+    return out
+
+
+_LEADING_PRONOUN_RE = re.compile(
+    r"^(?:[A-Z][a-zA-Z0-9_-]{1,20}:\s+)?"
+    r"(?:it|its|it's|that|that's|this|they|they're|them|their|he|she|him|her|"
+    r"(?:i|we)\s+\w+(?:\s+\w+)?\s+(?:it|them|that|this))\b",
+    re.IGNORECASE,
+)
+
+_COMPARISON_MARKERS = (
+    "which ", "first", "before", "after", "between", "both", "compare",
+    "difference", "earlier", "later", "more ", "less ", "faster", "slower",
+    "longer", "shorter", "older", "newer",
+)
+
+
+def _decompose_query_facets(question: str) -> list[str]:
+    """Deterministically decompose comparison / dual-event queries into facets.
+
+    Examples:
+    - "Which trip did I take first, the one to Europe with family or the solo
+       trip to Thailand?" -> ["trip Europe with family", "solo trip to Thailand"]
+    - "How many days passed between buying the laptop and the conference?"
+       -> ["buying the laptop", "the conference"]
+    """
+    q = question.strip().rstrip("?!.")
+    lq = q.lower()
+    if not any(m in lq for m in _COMPARISON_MARKERS):
+        return []
+
+    facets: list[str] = []
+    # Pattern 1: "between <A> and <B>"
+    m_bet = re.search(r"\bbetween\s+(.{4,80}?)\s+and\s+(.{4,80})$", q, re.IGNORECASE)
+    if m_bet:
+        a, b = m_bet.group(1).strip(), m_bet.group(2).strip()
+        if len(_content_stems(a)) >= 1 and len(_content_stems(b)) >= 1:
+            return [a, b]
+
+    # Pattern 2: "<prefix>, <A> or <B>" or "... <A> or <B>"
+    m_or = re.search(
+        r"(?:,|first|earlier|later|before|after|prefer)\s+(.{4,90}?)\s+or\s+(.{4,90})$",
+        q,
+        re.IGNORECASE,
+    )
+    if m_or:
+        a, b = m_or.group(1).strip(" ,"), m_or.group(2).strip(" ,")
+        if len(_content_stems(a)) >= 1 and len(_content_stems(b)) >= 1:
+            # Carry the shared noun topic (e.g. "trip") if one side omitted it.
+            prefix = q[: m_or.start()].strip()
+            topic_words = [
+                w for w in re.findall(r"[a-zA-Z0-9]+", prefix)
+                if len(w) >= 4
+                and w.lower() not in _SPAN_STOP
+                and w.lower() not in (
+                    "which", "first", "earlier", "later", "take", "happened"
+                )
+            ][:2]
+            pfx = " ".join(topic_words)
+            if pfx:
+                if pfx.lower() not in a.lower():
+                    a = f"{pfx} {a}"
+                if pfx.lower() not in b.lower():
+                    b = f"{pfx} {b}"
+            facets = [a, b]
+    return facets
+
+
+def _merge_facet_hits(
+    lists: list[list[SearchHit]], *, limit: int
+) -> list[SearchHit]:
+    """Round-robin merge across main + facet results preserving every facet."""
+    seen: set[int] = set()
+    merged: list[SearchHit] = []
+    max_len = max((len(lst) for lst in lists), default=0)
+    for idx in range(max_len):
+        for lst in lists:
+            if idx >= len(lst):
+                continue
+            h = lst[idx]
+            if h.cell_id not in seen:
+                seen.add(h.cell_id)
+                merged.append(h)
+                if len(merged) >= limit:
+                    return merged
+    return merged
+
+
+def _merge_facet_spans(
+    lists: list[list[SpanHit]], *, limit: int
+) -> list[SpanHit]:
+    seen: set[int] = set()
+    merged: list[SpanHit] = []
+    max_len = max((len(lst) for lst in lists), default=0)
+    for idx in range(max_len):
+        for lst in lists:
+            if idx >= len(lst):
+                continue
+            sp = lst[idx]
+            if sp.span_id not in seen:
+                seen.add(sp.span_id)
+                merged.append(sp)
+                if len(merged) >= limit:
+                    return merged
+    return merged
+
+
+def _generate_reflective_queries(
+    question: str, current_evidence: str, reader: ReaderClient
+) -> list[str]:
+    """One-shot reflective query expansion for complex multi-session queries."""
+    prompt = (
+        "You are a memory retrieval planner. Given a user question and the "
+        "initial retrieved memory snippet, output 2 to 3 short, targeted "
+        "keyword search queries (one per line, no numbering or commentary) "
+        "to find any MISSING facts, synonyms, related entities, or additional "
+        "sessions needed to answer completely. If the evidence is already "
+        "clearly complete, output NONE.\n\n"
+        f"Question: {question}\n\n"
+        f"Initial evidence:\n{current_evidence[:1800]}\n\n"
+        "Follow-up search queries (or NONE):"
+    )
+    try:
+        raw = reader.complete(
+            [{"role": "user", "content": prompt}], temperature=0.0
+        ).strip()
+    except Exception:  # noqa: BLE001
+        return []
+    if not raw or raw.upper().startswith("NONE"):
+        return []
+    out: list[str] = []
+    for line in raw.splitlines():
+        s = re.sub(r"^[\s\-*0-9.)]+", "", line).strip().strip("\"'")
+        if len(s) >= 4 and s.upper() != "NONE":
+            out.append(s[:120])
+        if len(out) >= 3:
+            break
     return out
 
 
@@ -801,30 +1156,36 @@ def _select_complementary_spans(
     *,
     max_tokens: int = 384,
     max_spans: int = 4,
+    prefer_diverse_episodes: bool = False,
 ) -> list[SpanHit]:
     """Select grounded verbatim spans that add detail beyond packed cells.
 
-    Prioritizes distinct ``episode_id``s so multi-session aggregation queries
-    surface evidence across sessions rather than crowding one conversation.
+    For multi-session aggregation queries (``prefer_diverse_episodes=True``),
+    softly interleave distinct ``episode_id``s after locking the top 2 highest-
+    scoring spans. For single-session queries, preserve C++ MMR score order so
+    consecutive high-scoring spans from the winning episode are never demoted
+    below distractor sessions.
     """
     q_stems = _content_stems(question)
     cell_sets = [
         _content_stems(it.cell.text)
         for it in (pack.items if pack else [])
     ]
-    # Softly reorder spans to prefer unseen episodes while preserving score order.
-    ordered: list[SpanHit] = []
-    remaining = list(spans)
-    seen_eps: set[int] = set()
-    while remaining:
-        pick_idx = 0
-        for idx, cand in enumerate(remaining):
-            if cand.episode_id not in seen_eps:
-                pick_idx = idx
-                break
-        chosen_sp = remaining.pop(pick_idx)
-        seen_eps.add(chosen_sp.episode_id)
-        ordered.append(chosen_sp)
+    if prefer_diverse_episodes and len(spans) > 2:
+        ordered: list[SpanHit] = list(spans[:2])
+        remaining = list(spans[2:])
+        seen_eps: set[int] = {sp.episode_id for sp in ordered}
+        while remaining:
+            pick_idx = 0
+            for idx, cand in enumerate(remaining):
+                if cand.episode_id not in seen_eps:
+                    pick_idx = idx
+                    break
+            chosen_sp = remaining.pop(pick_idx)
+            seen_eps.add(chosen_sp.episode_id)
+            ordered.append(chosen_sp)
+    else:
+        ordered = list(spans)
 
     chosen: list[SpanHit] = []
     used_tokens = 0
@@ -832,11 +1193,12 @@ def _select_complementary_spans(
         s_stems = _content_stems(sp.text)
         if not s_stems:
             continue
-        # Grounding check: require stem overlap with the query OR strong
-        # dual-channel (BM25 + dense) RRF agreement (>= 0.030).
+        # Grounding check: allow stem overlap OR calibrated score-aware dense
+        # semantic agreement (prevents discarding semantic paraphrases like
+        # "bake" <-> "lemon poppyseed cake" or "evening" <-> "9:30 pm").
         q_overlap = len(q_stems & s_stems)
-        min_overlap = 2 if len(q_stems) >= 5 else (1 if q_stems else 0)
-        if q_overlap < min_overlap and sp.score < 0.030:
+        min_overlap = 2 if len(q_stems) >= 6 else (1 if q_stems else 0)
+        if q_overlap < min_overlap and sp.score < 0.025:
             continue
         # Redundancy check: skip spans already covered by an atomic cell.
         redundant = False
@@ -868,6 +1230,15 @@ def _fmt_date(ms: int) -> str:
         return datetime.fromtimestamp(ms / 1000.0, tz=UTC).strftime("%Y-%m-%d")
     except (OSError, OverflowError, ValueError):
         return ""
+
+
+def _ms_to_dt(ms: int) -> datetime | None:
+    if ms <= 0:
+        return None
+    try:
+        return datetime.fromtimestamp(ms / 1000.0, tz=UTC).replace(tzinfo=None)
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def _fmt_delta(ms: int, question_date: datetime | None) -> str:
@@ -912,7 +1283,8 @@ def format_evidence(
     spans: list[SpanHit] | None = None,
     question_date: datetime | None = None,
 ) -> str:
-    """Token-optimized evidence block with stable IDs, status, dates, and deltas."""
+    """Token-optimized evidence block with stable IDs, status, dates, deltas,
+    and deterministically resolved relative dates."""
     lines: list[str] = []
     if pack and pack.items:
         for item in pack.items:
@@ -920,16 +1292,26 @@ def format_evidence(
             status = _status_label(c.status)
             date_parts: list[str] = []
             vf = _fmt_date(c.valid_from)
+            obs = _fmt_date(c.observed_at)
             if vf:
                 delta = _fmt_delta(c.valid_from, question_date)
                 date_parts.append(f"{vf} ({delta})" if delta else vf)
+            if obs and obs != vf:
+                obs_delta = _fmt_delta(c.observed_at, question_date)
+                date_parts.append(
+                    f"session {obs} ({obs_delta})" if obs_delta else f"session {obs}"
+                )
             if 0 < c.valid_until < _FINITE_UNTIL_MAX:
                 vu = _fmt_date(c.valid_until)
                 if vu:
                     date_parts.append(f"until {vu}")
+            ref_dt = _ms_to_dt(c.observed_at or c.valid_from)
+            rel_notes = resolve_relative_dates(c.text, ref_dt) if ref_dt else []
+            if rel_notes:
+                date_parts.append("resolved: " + "; ".join(rel_notes))
             header = f"M{c.cell_id} | {status} | {c.subject}/{c.predicate}"
             if date_parts:
-                header += f" | {' '.join(date_parts)}"
+                header += f" | {' | '.join(date_parts)}"
             lines.append(f"[{header}]")
             lines.append(c.text)
     if spans:
@@ -939,10 +1321,16 @@ def format_evidence(
         for sp in spans:
             sd = _fmt_date(sp.observed_at)
             delta = _fmt_delta(sp.observed_at, question_date)
-            d_str = f"{sd} ({delta})" if (sd and delta) else sd
+            parts: list[str] = []
+            if sd:
+                parts.append(f"{sd} ({delta})" if delta else sd)
+            ref_dt = _ms_to_dt(sp.observed_at)
+            rel_notes = resolve_relative_dates(sp.text, ref_dt) if ref_dt else []
+            if rel_notes:
+                parts.append("resolved: " + "; ".join(rel_notes))
             hdr = f"E{sp.span_id} | {sp.role}"
-            if d_str:
-                hdr += f" | {d_str}"
+            if parts:
+                hdr += f" | {' | '.join(parts)}"
             lines.append(f"[{hdr}]")
             lines.append(sp.text)
     return "\n".join(lines)

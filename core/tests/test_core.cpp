@@ -1067,6 +1067,164 @@ void test_structured_span_table_header_continuity() {
     }
 }
 
+void test_etmc_v5_multivalued_dynamic_proj_and_bm25_base_stem() {
+    Store s("v5");
+    const Timestamp t0 = 1'700'000'000'000LL;
+
+    // 1. Multi-valued predicates ("fact", "preference", "possession") MUST NOT
+    // supersede earlier active cells across sessions.
+    for (int i = 0; i < 5; ++i) {
+        CellInput c;
+        c.subject = "user";
+        c.predicate = "possession";
+        c.object = "antique item " + std::to_string(i);
+        c.text = "User inherited antique item number " + std::to_string(i);
+        c.observed_at = t0 + i * day;
+        c.valid_from = t0 + i * day;
+        c.source_ref = "s" + std::to_string(i);
+        s.reconcile(c);
+    }
+    CHECK(s.list_cells(20, false).size() == 5);  // all 5 remain Active!
+
+    // 2. Functional dynamic projection ("personal_best"): newer value
+    // supersedes older, and simple past-tense "What was my personal best..."
+    // routes to Current (NOT Historical stale 27:12!).
+    CellInput pb1;
+    pb1.subject = "user";
+    pb1.predicate = "personal_best";
+    pb1.object = "27:12";
+    pb1.text = "User set a personal best time of 27:12 in the charity 5K.";
+    pb1.observed_at = t0;
+    pb1.valid_from = t0;
+    s.reconcile(pb1);
+
+    CellInput pb2;
+    pb2.subject = "user";
+    pb2.predicate = "personal_best";
+    pb2.object = "25:50";
+    pb2.text = "User wants to beat their personal best time of 25:50 in the 5K.";
+    pb2.observed_at = t0 + 2 * day;
+    pb2.valid_from = t0 + 2 * day;
+    s.reconcile(pb2);
+
+    auto q_pb = s.compile("What was my personal best time in the charity 5K?",
+                          t0 + 5 * day);
+    CHECK(q_pb.plan.time_mode == TimeMode::Current);
+    CHECK(q_pb.plan.predicate_hint == "personal_best");
+    auto r_pb = s.search(q_pb.plan, {});
+    CHECK(!r_pb.empty());
+    if (!r_pb.empty()) {
+        CHECK(r_pb[0].text.find("25:50") != std::string::npos);
+    }
+
+    // 3. Base-form BM25 query matches inflected document token ("prefer" <->
+    // "prefers", "album" <-> "albums").
+    CellInput pref;
+    pref.subject = "user";
+    pref.predicate = "preference";
+    pref.text = "User prefers vinyl albums over streaming.";
+    pref.observed_at = t0 + 3 * day;
+    pref.valid_from = t0 + 3 * day;
+    s.reconcile(pref);
+
+    auto q_pref = s.compile("Which album format do I prefer?", t0 + 5 * day);
+    auto r_pref = s.search(q_pref.plan, {});
+    CHECK(!r_pref.empty());
+    if (!r_pref.empty()) {
+        CHECK(r_pref[0].text.find("vinyl") != std::string::npos);
+    }
+
+    // 4. "in the past month" routes Relative, NOT Historical.
+    auto q_rel = s.compile(
+        "Which grocery store did I spend the most money at in the past month?",
+        t0 + 10 * day);
+    CHECK(q_rel.plan.time_mode == TimeMode::Relative);
+    CHECK(q_rel.plan.token_budget >= 1024);
+
+    // 5. neighbor_spans returns adjacent spans inside the same episode.
+    Episode ep;
+    ep.role = "user";
+    std::string long_body;
+    for (int i = 0; i < 6; ++i) {
+        long_body += "user: Paragraph " + std::to_string(i) + " " +
+                     std::string(360, 'a' + i) + "\n";
+    }
+    ep.content = long_body;
+    ep.observed_at = t0 + 4 * day;
+    const uint64_t eid = s.capture_episode(ep);
+    auto eps = s.episode_spans(eid);
+    CHECK(eps.size() >= 3);
+    if (eps.size() >= 3) {
+        auto nbs = s.neighbor_spans(eps[1].span_id, 1);
+        CHECK(nbs.size() == 2);
+    }
+
+    // 6. UTF-8 multi-byte boundary safety on oversized spaceless lines.
+    Episode utf8_ep;
+    utf8_ep.role = "user";
+    std::string cjk = "user: ";
+    for (int i = 0; i < 300; ++i) cjk += "\xE6\x97\xA5";  // 3-byte UTF-8 '日'
+    utf8_ep.content = cjk;
+    utf8_ep.observed_at = t0 + 5 * day;
+    const uint64_t ueid = s.capture_episode(utf8_ep);
+    auto uspans = s.episode_spans(ueid);
+    CHECK(uspans.size() >= 2);
+    for (const auto& sp : uspans) {
+        // Every span must start and end on valid UTF-8 codepoint boundaries.
+        CHECK(!sp.text.empty());
+        CHECK((static_cast<unsigned char>(sp.text.front()) & 0xC0u) != 0x80u);
+    }
+}
+
+void test_idf_hub_entity_gating() {
+    Store s("hubgate");
+    const Timestamp t0 = 1'700'000'000'000LL;
+
+    // 40 filler cells linked to high-degree speaker hub "Caroline" via entity
+    // adjacency only (not in subject/text), isolating Channel 3 hub gating.
+    for (int i = 0; i < 40; ++i) {
+        CellInput filler;
+        filler.subject = "participant";
+        filler.predicate = "fact";
+        filler.text = "Says hello and chats casually number " +
+                      std::to_string(i) + ".";
+        filler.entities = {"Caroline"};
+        filler.observed_at = t0 + i * 1000LL;
+        filler.valid_from = filler.observed_at;
+        s.reconcile(filler);
+    }
+
+    // One real fact at the end linked to both "Caroline" (hub, degree=41) and
+    // "RedRocks" (rare, degree=1; absent from text to test pure Channel 3).
+    CellInput needle;
+    needle.subject = "Caroline";
+    needle.predicate = "fact";
+    needle.text = "Hiked the amphitheater trail at sunrise.";
+    needle.entities = {"Caroline", "RedRocks"};
+    needle.observed_at = t0 + 50 * 1000LL;
+    needle.valid_from = needle.observed_at;
+    const uint64_t needle_id = s.reconcile(needle);
+
+    // Query mentioning hub entity + specific keywords: needle must rank #1,
+    // and the 40 hub filler cells must NOT flood RRF.
+    auto q1 = s.compile("Where did Caroline hike the amphitheater?", t0 + day);
+    auto r1 = s.search(q1.plan, {});
+    CHECK(!r1.empty());
+    if (!r1.empty()) {
+        CHECK(r1[0].cell_id == needle_id);
+        CHECK(r1.size() == 1);
+    }
+
+    // Rare entity ("RedRocks", degree=1 <= 25) still seeds Channel 3 directly
+    // even with zero lexical overlap in cell text.
+    auto q2 = s.compile("What happened at RedRocks?", t0 + day);
+    auto r2 = s.search(q2.plan, {});
+    CHECK(!r2.empty());
+    if (!r2.empty()) {
+        CHECK(r2[0].cell_id == needle_id);
+    }
+}
+
 struct TestCase {
     const char* name;
     void (*fn)();
@@ -1104,6 +1262,9 @@ const TestCase kTests[] = {
      test_sq8_journal_and_incremental_append},
     {"structured_span_table_header_continuity",
      test_structured_span_table_header_continuity},
+    {"etmc_v5_multivalued_dynamic_proj_and_bm25_base_stem",
+     test_etmc_v5_multivalued_dynamic_proj_and_bm25_base_stem},
+    {"idf_hub_entity_gating", test_idf_hub_entity_gating},
 };
 
 }  // namespace

@@ -5,8 +5,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "contextmemory"
-version = "0.1.0"
-description = "A graph + temporal memory layer for agentic systems. C++ core, deterministic read path, single-command install."
+version = "0.5.0"
+description = "ETMC v5 graph + bi-temporal memory layer for Frontier and Edge AI agents. Zero-dependency C++20 SQ8 SIMD core, deterministic sub-millisecond recall."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

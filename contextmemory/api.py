@@ -365,6 +365,7 @@ class MemoryClient:
         *,
         question_date: datetime | None = None,
         token_budget: int = DEFAULT_TOKEN_BUDGET,
+        reflect: bool = False,
     ) -> tuple[str, RecallReport]:
         """Recall evidence, pack it, and generate an answer with a reader."""
         active_reader = reader or self._reader
@@ -374,7 +375,11 @@ class MemoryClient:
                 "MemoryClient.connect() with an active Ollama/OpenAI endpoint."
             )
         return self._engine.answer(
-            query, question_date, active_reader, token_budget=token_budget
+            query,
+            question_date,
+            active_reader,
+            token_budget=token_budget,
+            reflect=reflect,
         )
 
     def profile(self, question_date: datetime | None = None) -> Profile:

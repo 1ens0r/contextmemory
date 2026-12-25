@@ -157,6 +157,7 @@ class QueryPlan:
     time_mode: int = T_NONE
     time_start: int = 0
     time_end: int = 0
+    query_at: int = 0
     entity_seeds: list[str] = field(default_factory=list)
     relation_mode: int = R_NONE
     kind_mask: int = 0xFFFFFFFF
@@ -337,6 +338,16 @@ class MemoryStore:
     def episode_spans(self, episode_id: int) -> list[SpanHit]:
         return [_span_from_dict(d) for d in self._store.episode_spans(episode_id)]
 
+    def neighbor_spans(self, span_id: int, radius: int = 1) -> list[SpanHit]:
+        return [
+            _span_from_dict(d)
+            for d in self._store.neighbor_spans(span_id, radius)
+        ]
+
+    def get_cell(self, cell_id: int) -> SearchHit | None:
+        d = self._store.get_cell(cell_id)
+        return _hit_from_dict(d) if d is not None else None
+
     def search_spans(
         self,
         plan: QueryPlan,
@@ -354,6 +365,7 @@ class MemoryStore:
             plan.predicate_hint,
             list(query_vec or []),
             top_k,
+            plan.query_at or plan.time_end,
         )
         return [_span_from_dict(d) for d in raw]
 
@@ -387,6 +399,7 @@ class MemoryStore:
             time_mode=int(d["time_mode"]),
             time_start=int(d["time_start"]),
             time_end=int(d["time_end"]),
+            query_at=int(d.get("query_at", d["time_end"])),
             entity_seeds=list(d["entity_seeds"]),
             relation_mode=int(d["relation_mode"]),
             kind_mask=int(d["kind_mask"]),
@@ -409,7 +422,7 @@ class MemoryStore:
     ) -> list[SearchHit]:
         raw = self._store.search(
             plan.text,
-            plan.time_end,
+            plan.query_at or plan.time_end,
             plan.time_mode,
             plan.time_start,
             plan.time_end,
@@ -439,6 +452,7 @@ class MemoryStore:
             plan.expansion_cap,
             plan.token_budget,
             plan.relation_mode,
+            plan.text,
         )
         items = []
         for it in d["items"]:

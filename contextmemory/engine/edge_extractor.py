@@ -41,15 +41,80 @@ _SENT_SPLIT_RE = re.compile(
     r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])"
 )
 
+_META_CHATTER_RE = re.compile(
+    r"^(?:that'?s\s+(?:a\s+)?(?:great|awesome|helpful|good|interesting|nice)|"
+    r"i'?ll\s+(?:definitely\s+)?(?:check\s+out|try|keep|look\s+into|consider)|"
+    r"i'?m\s+(?:glad|happy)\s+you\s+helped|"
+    r"i'?m\s+looking\s+for\s+(?:some\s+)?(?:new\s+)?"
+    r"(?:advice|tips|ideas|recommendations|suggestions)|"
+    r"(?:can|could|would)\s+you\s+(?:help\s+me|give\s+me|suggest|recommend)|"
+    r"do\s+you\s+(?:have|know)\s+(?:any\s+)?"
+    r"(?:recommendations|suggestions|tips|advice|ideas))\b",
+    re.IGNORECASE,
+)
+
+_FACT_SIGNAL_RE = re.compile(
+    r"(?:\$\d|\d+:\d+|\d+%|\b\d+\s*(?:minutes?|mins?|hours?|days?|weeks?|"
+    r"months?|years?|people|miles?|km|dollars?|bucks?|stars?|items?)\b|"
+    r"\b(?:bought|purchased|downloaded|spent|visited|went\s+to|attended|"
+    r"finished|signed|inherited|received|ordered|made|baked|read|watched|"
+    r"ran|exchanged|returned|completed|joined|graduated|adopted|switched|"
+    r"serviced|repaired|replaced|loves?|prefers?|favorite|favourite)\b)",
+    re.IGNORECASE,
+)
 _FILLER_RE = re.compile(
     r"^(?:hi+|hello+|hey+|thanks?(?:\s+(?:a lot|so much|again))?|"
     r"thank\s+you(?:\s+(?:so much|very much))?|ok(?:ay)?|sure|sounds?\s+good|"
     r"got\s+it|great|cool|nice|awesome|wow|bye|goodbye|see\s+you|"
     r"good\s+(?:morning|afternoon|evening|night)|you'?re\s+welcome|"
-    r"no\s+problem|of\s+course|glad\s+(?:i\s+could\s+help|to\s+help))"
+    r"no\s+problem|of\s+course|glad\s+(?:i\s+could\s+help|to\s+help)|"
+    r"long\s+time\s+no\s+(?:talk|see)|good\s+to\s+(?:see|hear\s+from)\s+you|"
+    r"just\s+wanted\s+to\s+say\s+hi|take\s+a\s+look(?:\s+at\s+this)?|"
+    r"show\s+me\s+when\s+you\s+can|glad\s+you\s+like\s+it|"
+    r"yeah[,]?\s+it'?s\s+true|and\s+you'?re\s+part\s+of\s+that|"
+    r"you'?re\s+an\s+inspiration(?:\s+to\s+us\s+all)?|"
+    r"(?:hey|hi|hello|yeah|thanks|wow)[,!\s]+[A-Z][a-z]+)"
     r"[.!,?]*$",
     re.IGNORECASE,
 )
+
+_PHATIC_STOPWORDS = frozenset({
+    "i", "me", "my", "mine", "myself", "you", "your", "yours", "yourself",
+    "we", "us", "our", "they", "them", "their", "he", "him", "his", "she",
+    "her", "it", "its", "this", "that", "these", "those", "a", "an", "the",
+    "and", "or", "but", "so", "for", "of", "to", "in", "on", "at", "by",
+    "with", "from", "up", "out", "is", "am", "are", "was", "were", "be",
+    "been", "being", "have", "has", "had", "do", "does", "did", "can",
+    "could", "would", "should", "will", "just", "very", "really", "too",
+    "also", "well", "now", "here", "there", "yeah", "yes", "no", "oh",
+    "hey", "hi", "hello", "wow", "thanks", "thank", "sure", "okay", "ok",
+    "cool", "nice", "great", "awesome", "good", "glad", "true", "all",
+    "lot", "much", "more", "some", "any", "how", "what", "when", "where",
+    "who", "why", "look", "see", "talk", "say", "part", "take", "show",
+    "like", "love", "sounds", "feels", "hope", "doing", "going",
+    "im", "youre", "thats", "dont", "cant", "ill", "ive",
+})
+
+
+def _substantive_token_count(sentence: str, speaker: str = "") -> int:
+    spk = speaker.strip().lower()
+    toks = re.findall(r"[a-z0-9]+", sentence.lower())
+    return sum(
+        1 for t in toks
+        if len(t) >= 3 and t not in _PHATIC_STOPWORDS and t != spk
+    )
+
+
+def _is_phatic_chatter(sentence: str, speaker: str = "") -> bool:
+    if "[" in sentence:
+        return False
+    if _FILLER_RE.match(sentence.strip()):
+        return True
+    if any(ch.isdigit() for ch in sentence):
+        return False
+    if _FACT_SIGNAL_RE.search(sentence):
+        return False
+    return _substantive_token_count(sentence, speaker) < 3
 
 # High-signal structured assistant lines worth compiling into atomic cells.
 _ASSISTANT_STRUCTURED_RE = re.compile(
@@ -157,6 +222,7 @@ _SLOT_RULES: tuple[
         ("location",),
         re.compile(
             r"\b(?:(?:i|we)\s+(?:currently\s+)?(?:live|reside|stay)\s+in|"
+            r"(?:i|we)(?:'ve|\s+have)\s+been\s+living\s+in|"
             r"(?:i|we)\s+(?:just\s+|recently\s+)?(?:moved|relocated)\s+to|"
             r"(?:i|we)\s+(?:am|are|'m|'re)\s+(?:now\s+)?(?:living|based|located|moving|relocating)\s+(?:in|to)|"
             r"(?:i|we)\s+(?:arrived)\s+in)\s+"
@@ -361,8 +427,88 @@ def _split_sentences(text: str) -> list[str]:
     return out
 
 
+_PERSONAL_CUE_RE = re.compile(
+    r"\b(?:my|i've|i'm|i'd|i\s+(?:have|had|made|did|went|bought|got|prefer|"
+    r"like|love|enjoy|use|used|live|work|visited|attended|inherited|finished))\b",
+    re.IGNORECASE,
+)
+
+# Leading or early anaphoric pronoun referencing the previous sentence in the
+# same turn (e.g. "I inherited it recently, along with...").
+_ANAPHORA_RE = re.compile(
+    r"^(?:(?:i|we|he|she|they)\s+\w+(?:\s+\w+)?\s+(?:it|them|this|that|those|these)\b|"
+    r"(?:it|its|it's|that|that's|this|they|they're|them|their|these|those|he|she)\b)",
+    re.IGNORECASE,
+)
+
+
 def _is_bare_question(sentence: str) -> bool:
-    return sentence.endswith("?") and len(sentence.split()) <= 16
+    if not sentence.endswith("?"):
+        return False
+    # Never drop questions that carry personal context/preferences/facts
+    # (e.g. "Any suggestions for a lemon cake, like my lemon poppyseed cake?").
+    if _PERSONAL_CUE_RE.search(sentence) and len(sentence.split()) >= 8:
+        return False
+    return len(sentence.split()) <= 16
+
+
+_FUNCTIONAL_SLOTS = {
+    "name", "location", "employer", "job_title", "personal_best", "service",
+}
+
+
+def _merge_coreferent_sentences(
+    sentences: list[str], speaker: str = ""
+) -> list[str]:
+    """Coalesce intra-turn context cleanly while keeping functional slots atomic.
+
+    1. Always attach trailing bracketed annotations (e.g. ``[shared photo: ...]``)
+       to the preceding sentence so media descriptions are never orphaned.
+    2. Merge anaphoric follow-up sentences AND short adjacent non-functional
+       sentences within the same turn (up to 360 chars) so multi-sentence turns
+       retain full context instead of fragmenting into tiny BM25/cosine traps.
+    3. Never merge across functional state slots (``name``, ``location``,
+       ``employer``, ``job_title``, ``personal_best``, ``service``) so
+       bi-temporal StateProjections remain strictly atomic.
+    """
+    if len(sentences) <= 1:
+        return sentences
+    merged: list[str] = []
+    for sent in sentences:
+        if not merged:
+            merged.append(sent)
+            continue
+        # Always attach standalone bracketed media/caption annotations to the
+        # sentence they accompany, even if the preceding sentence was a slot.
+        if (
+            sent.startswith("[")
+            and sent.endswith("]")
+            and len(merged[-1]) + 1 + len(sent) <= 520
+        ):
+            merged[-1] = f"{merged[-1]} {sent}"
+            continue
+        prev_slot = _match_slot(merged[-1])
+        cur_slot = _match_slot(sent)
+        prev_func = prev_slot is not None and prev_slot[0] in _FUNCTIONAL_SLOTS
+        cur_func = cur_slot is not None and cur_slot[0] in _FUNCTIONAL_SLOTS
+        if not prev_func and not cur_func:
+            prev_phatic = prev_slot is None and _is_phatic_chatter(
+                merged[-1], speaker
+            )
+            cur_phatic = cur_slot is None and _is_phatic_chatter(sent, speaker)
+            if prev_phatic and not cur_phatic:
+                merged[-1] = sent
+                continue
+            if cur_phatic:
+                # Never glue trailing phatic chatter onto another sentence
+                # (whether substantive or phatic).
+                continue
+            max_len = 460 if _ANAPHORA_RE.search(sent) else 360
+            if len(merged[-1]) + 1 + len(sent) <= max_len:
+                merged[-1] = f"{merged[-1]} {sent}"
+                continue
+        merged.append(sent)
+    return merged
 
 
 def _match_slot(
@@ -417,7 +563,7 @@ class EdgeExtractor:
     resolved event timestamps, speaker attribution, and entity seeds.
     """
 
-    def __init__(self, *, max_cells_per_session: int = 80) -> None:
+    def __init__(self, *, max_cells_per_session: int = 120) -> None:
         self._max_cells = max(8, max_cells_per_session)
 
     def extract(self, session: Session) -> list[CellInput]:
@@ -490,8 +636,11 @@ class EdgeExtractor:
                     )
                 continue
 
-            # User or named-speaker turn: emit one atomic cell per sentence.
-            for sent in _split_sentences(body):
+            # User or named-speaker turn: coalesce non-functional turn context
+            # and attach media captions while keeping functional slots atomic.
+            for sent in _merge_coreferent_sentences(
+                _split_sentences(body), speaker=speaker_display
+            ):
                 if len(sent) < 4 or _FILLER_RE.match(sent):
                     continue
                 if _is_bare_question(sent):
@@ -504,6 +653,10 @@ class EdgeExtractor:
                     else sent
                 )
                 entities = _extract_entities(sent, extra=speaker_display)
+                body_entities = [
+                    e for e in entities
+                    if e.lower() != speaker_display.lower()
+                ]
                 if slot is not None:
                     pred, obj, kind, sal, tags = slot
                     # Multi-speaker sentences containing "I live in ..." map
@@ -524,10 +677,24 @@ class EdgeExtractor:
                             entities=entities,
                         )
                     )
-                elif len(sent) >= 18:
-                    # Keep informative declarative statements so no casual
-                    # fact is ever silently dropped.
+                elif len(sent) >= 14:
+                    # Drop phatic greetings and generic meta-chatter with no
+                    # substantive body entities or concrete factual signals so
+                    # real facts aren't crowded out of BM25 / dense top-K.
+                    has_fact_sig = bool(_FACT_SIGNAL_RE.search(sent))
+                    if (
+                        _is_phatic_chatter(sent, speaker_display)
+                        and not body_entities
+                    ):
+                        continue
+                    if (
+                        _META_CHATTER_RE.match(sent)
+                        and not has_fact_sig
+                        and not body_entities
+                    ):
+                        continue
                     kind = PROCEDURE if _is_procedure_like(sent) else EXPERIENCE
+                    sal = 0.76 if (has_fact_sig or len(body_entities) >= 1) else 0.45
                     emit(
                         CellInput(
                             text=text,
@@ -538,7 +705,7 @@ class EdgeExtractor:
                             observed_at=default_ts,
                             valid_from=ev_ts or default_ts,
                             confidence=0.95,
-                            salience=0.55,
+                            salience=sal,
                             source_ref=source_ref,
                             tags=["dialogue"] if speaker_display else [],
                             entities=entities,

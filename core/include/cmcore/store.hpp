@@ -50,8 +50,9 @@ struct CellInput {
 
 struct QueryPlan {
     TimeMode time_mode = TimeMode::None;
-    Timestamp time_start = 0;  // resolved interval (ms)
-    Timestamp time_end = kNever;
+    Timestamp time_start = 0;  // resolved target interval start (ms)
+    Timestamp time_end = kNever;  // resolved target interval end (ms)
+    Timestamp query_at = kNever;  // observation visibility cutoff (question time)
     std::vector<std::string> entity_seeds;
     RelationMode relation_mode = RelationMode::None;
     uint32_t kind_mask = 0xFFFFFFFFu;  // allowed CellKind bits
@@ -173,6 +174,8 @@ public:
     void add_embedding(uint64_t cell_id, std::span<const float> vec);
     void add_span_embedding(uint64_t span_id, std::span<const float> vec);
     std::vector<SpanResult> episode_spans(uint64_t episode_id) const;
+    std::vector<SpanResult> neighbor_spans(uint64_t span_id,
+                                           int radius = 1) const;
     void link(EdgeType type, uint64_t from, uint64_t to, Timestamp at);
 
     // --- forgetting ---------------------------------------------------------
@@ -264,6 +267,14 @@ private:
     VectorIndex vectors_;
     Bm25Index span_bm25_;
     VectorIndex span_vectors_;
+
+    // Fast-path metadata for zero-hash-allocation active-store scans.
+    std::unordered_set<uint64_t> inactive_cell_ids_;
+    Timestamp max_cell_observed_ = 0;
+    Timestamp max_cell_valid_from_ = 0;
+    Timestamp min_finite_valid_until_ = kNever;
+    uint32_t cell_kinds_present_ = 0;
+    Timestamp max_span_observed_ = 0;
 
     // High-water marks for O(delta) incremental WAL persistence.
     mutable std::string persisted_path_;

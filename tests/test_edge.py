@@ -374,3 +374,131 @@ def test_adaptive_thinking_and_edge_model_preference(monkeypatch) -> None:
     assert _detect_ollama_chat_model("http://localhost:11434", edge=True) == (
         "gemma4:e2b"
     )
+
+
+def test_etmc_v5_coreference_relative_dates_facets_and_reflective() -> None:
+    from contextmemory.engine.extractor import resolve_relative_dates
+    from contextmemory.engine.memory import _decompose_query_facets, format_evidence
+
+    # 1. Deterministic relative-date resolution.
+    ref = datetime(2023, 5, 8)  # Monday
+    notes = resolve_relative_dates(
+        "I went yesterday, painted a sunrise last year, and plan to camp next month.",
+        ref,
+    )
+    joined = " | ".join(notes)
+    assert "yesterday=2023-05-07" in joined
+    assert "last year=2022" in joined
+    assert "next month=June 2023" in joined
+
+    # 2. Intra-turn coreference preservation (pronoun sentence stays with antecedent).
+    ext = EdgeExtractor()
+    sess = Session(
+        session_id="s-heirloom",
+        timestamp=datetime(2023, 5, 20),
+        turns=[
+            Turn(
+                role="user",
+                content=(
+                    "I'm trying to get my grandmother's vintage diamond necklace "
+                    "insured, but I'm not sure where to start. "
+                    "I inherited it recently, along with an antique music box."
+                ),
+            )
+        ],
+    )
+    cells = ext.extract(sess)
+    assert any(
+        "diamond necklace" in c.text and "music box" in c.text for c in cells
+    )
+
+    # 3. Multi-facet query decomposition for comparison questions.
+    facets = _decompose_query_facets(
+        "Which trip did I take first, the one to Europe with family or the "
+        "solo trip to Thailand?"
+    )
+    assert len(facets) == 2
+    assert "Europe" in facets[0] and "Thailand" in facets[1]
+
+    # 4. Inline resolved dates in format_evidence + O(1) get_cell + reflect=True.
+    eng = MemoryEngine(container_tag="v5-reflect", extractor=EdgeExtractor())
+    eng.ingest(
+        Session(
+            session_id="s1",
+            timestamp=datetime(2023, 5, 8),
+            turns=[
+                Turn(
+                    role="user",
+                    content="Alice: I went to a support group yesterday.",
+                ),
+                Turn(role="user", content="Alice: I painted a lake sunrise last year."),
+            ],
+        )
+    )
+    rep = eng.recall("When did Alice go to the support group?", datetime(2023, 5, 10))
+    ev = format_evidence(rep.pack, spans=rep.spans, question_date=datetime(2023, 5, 10))
+    assert "yesterday=2023-05-07" in ev
+    assert rep.pack.items
+    c0 = eng.store.get_cell(rep.pack.items[0].cell.cell_id)
+    assert c0 is not None and c0.cell_id == rep.pack.items[0].cell.cell_id
+
+    # 5. Multi-valued facts never overwrite each other across sessions.
+    for i in range(4):
+        eng.ingest(
+            Session(
+                session_id=f"pref-{i}",
+                timestamp=datetime(2023, 6, i + 1),
+                turns=[
+                    Turn(
+                        role="user",
+                        content=f"I really love baking dessert variety number {i}.",
+                    )
+                ],
+            )
+        )
+    active = eng.store.list_cells(limit=100, include_inactive=False)
+    assert sum("dessert variety" in c.text for c in active) == 4
+
+
+def test_etmc_v5_phatic_filtering_media_attachment_and_slot_atomicity() -> None:
+    ext = EdgeExtractor()
+    sess = Session(
+        session_id="s-dialogue",
+        timestamp=datetime(2023, 8, 12),
+        turns=[
+            Turn(role="user", content="Melanie: Hey, Caroline!"),
+            Turn(
+                role="assistant",
+                content="Caroline: Long time no talk! Yeah, it's true!",
+            ),
+            Turn(
+                role="user",
+                content=(
+                    "Melanie: Nature is amazing, here is a painting I finished "
+                    "yesterday. [shared photo: a painting of a sunset over a lake]"
+                ),
+            ),
+            Turn(
+                role="assistant",
+                content=(
+                    "Caroline: My name is Caroline. I live in Portland. "
+                    "I work at Stripe."
+                ),
+            ),
+        ],
+    )
+    cells = ext.extract(sess)
+    # Phatic greetings / acknowledgments are not promoted to MemoryCells.
+    assert not any("Hey, Caroline" in c.text for c in cells)
+    assert not any("Long time no talk" in c.text for c in cells)
+    # Media caption stays attached to its accompanying painting sentence.
+    assert any(
+        "painting I finished yesterday" in c.text and "sunset over a lake" in c.text
+        for c in cells
+    )
+    # Functional slots remain strictly atomic (never coalesced into one cell).
+    preds = {c.predicate: c.object for c in cells if c.subject == "caroline"}
+    assert preds.get("name") == "Caroline"
+    assert preds.get("location") == "Portland"
+    assert preds.get("employer") == "Stripe"
+

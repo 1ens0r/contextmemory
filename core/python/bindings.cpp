@@ -107,6 +107,7 @@ nb::dict compiled_dict(const CompiledQuery& cq) {
     d["time_mode"] = static_cast<int>(cq.plan.time_mode);
     d["time_start"] = cq.plan.time_start;
     d["time_end"] = cq.plan.time_end;
+    d["query_at"] = cq.plan.query_at;
     d["entity_seeds"] = cq.plan.entity_seeds;
     d["relation_mode"] = static_cast<int>(cq.plan.relation_mode);
     d["kind_mask"] = cq.plan.kind_mask;
@@ -254,12 +255,45 @@ NB_MODULE(_core, m) {
              },
              nb::arg("episode_id"),
              "Verbatim EpisodeSpans indexed for an episode.")
+        .def("neighbor_spans",
+             [](const Store& s, uint64_t span_id, int radius) {
+                 return spans_list(s.neighbor_spans(span_id, radius));
+             },
+             nb::arg("span_id"), nb::arg("radius") = 1,
+             "Adjacent EpisodeSpans within +/-radius inside the same episode.")
+        .def("get_cell",
+             [](const Store& s, uint64_t cell_id) -> nb::object {
+                 const MemoryCell* c = s.cell(cell_id);
+                 if (!c) return nb::cast(nb::none());
+                 SearchResult r;
+                 r.cell_id = c->id;
+                 r.text = c->text;
+                 r.subject = c->subject;
+                 r.predicate = c->predicate;
+                 r.object = c->object;
+                 r.kind = c->kind;
+                 r.status = c->status;
+                 r.confidence = c->confidence;
+                 r.salience = c->salience;
+                 r.access_heat = c->access_heat;
+                 r.observed_at = c->observed_at;
+                 r.valid_from = c->valid_from;
+                 r.valid_until = c->valid_until;
+                 r.root_id = c->root_id;
+                 r.parent_id = c->parent_id;
+                 r.source_ref = c->source_ref;
+                 r.tags = c->tags;
+                 return result_dict(r);
+             },
+             nb::arg("cell_id"),
+             "O(1) lookup of a single MemoryCell by id, or None.")
         .def("search_spans",
              [](const Store& s, const std::string& text, int time_mode,
                 int64_t time_start, int64_t time_end, uint32_t candidate_cap,
                 const std::string& subject_hint,
                 const std::string& predicate_hint,
-                const std::vector<float>& query_vec, size_t top_k) {
+                const std::vector<float>& query_vec, size_t top_k,
+                int64_t query_at) {
                  if (time_mode < 0 || time_mode > 4)
                      throw nb::value_error("invalid time_mode (expected 0-4)");
                  QueryPlan plan;
@@ -267,6 +301,7 @@ NB_MODULE(_core, m) {
                  plan.time_mode = static_cast<TimeMode>(time_mode);
                  plan.time_start = time_start;
                  plan.time_end = time_end;
+                 plan.query_at = query_at > 0 ? query_at : kNever;
                  plan.candidate_cap = candidate_cap;
                  plan.subject_hint = subject_hint;
                  plan.predicate_hint = predicate_hint;
@@ -279,6 +314,7 @@ NB_MODULE(_core, m) {
              nb::arg("predicate_hint") = std::string(),
              nb::arg("query_vec") = std::vector<float>(),
              nb::arg("top_k") = size_t{6},
+             nb::arg("query_at") = int64_t{0},
              "Dual-granularity Tier-2 search over verbatim EpisodeSpans.")
         .def("link",
              [](Store& s, int edge_type, uint64_t from_id, uint64_t to_id,
@@ -363,6 +399,7 @@ NB_MODULE(_core, m) {
                  plan.time_mode = static_cast<TimeMode>(time_mode);
                  plan.time_start = time_start;
                  plan.time_end = time_end;
+                 plan.query_at = at_time > 0 ? at_time : kNever;
                  plan.entity_seeds = entity_seeds;
                  plan.relation_mode = static_cast<RelationMode>(relation_mode);
                  plan.kind_mask = kind_mask;
@@ -392,13 +429,15 @@ NB_MODULE(_core, m) {
              [](const Store& s, const std::vector<nb::dict>& hits,
                 int64_t at_time, int time_mode, int64_t time_start,
                 int64_t time_end, uint32_t candidate_cap,
-                uint32_t expansion_cap, size_t token_budget, int relation_mode) {
+                uint32_t expansion_cap, size_t token_budget, int relation_mode,
+                const std::string& plan_text) {
                  if (time_mode < 0 || time_mode > 4)
                      throw nb::value_error("invalid time_mode (expected 0-4)");
                  if (relation_mode < 0 || relation_mode > 3)
                      throw nb::value_error(
                          "invalid relation_mode (expected 0-3)");
                  QueryPlan plan;
+                 plan.text = plan_text;
                  plan.time_mode = static_cast<TimeMode>(time_mode);
                  plan.time_start = time_start;
                  plan.time_end = time_end;
@@ -416,6 +455,7 @@ NB_MODULE(_core, m) {
              nb::arg("time_end") = 0, nb::arg("candidate_cap") = 32u,
              nb::arg("expansion_cap") = 1u, nb::arg("token_budget") = size_t{512},
              nb::arg("relation_mode") = 0,
+             nb::arg("plan_text") = std::string(),
              "Pack ranked hits into minimum-sufficient evidence.")
         .def("profile",
              [](const Store& s, int64_t at_time, uint32_t top_k) {

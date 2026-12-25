@@ -80,10 +80,17 @@ public:
     // Returns 0.0 if the fact has no embedding.
     float similarity(uint64_t fact_id, std::span<const float> query) const;
 
-    // Top-k facts by cosine similarity among candidates.
+    // Top-k facts by cosine similarity among candidates (empty = all indexed).
     std::vector<std::pair<uint64_t, float>> top_k(
         std::span<const float> query,
         std::span<const uint64_t> candidates,
+        size_t top_k) const;
+
+    // Top-k facts by cosine similarity excluding a small set of inactive IDs
+    // (avoids per-query hash-set allocation on 50K+ active-majority stores).
+    std::vector<std::pair<uint64_t, float>> top_k_excluding(
+        std::span<const float> query,
+        const std::unordered_set<uint64_t>& excluded,
         size_t top_k) const;
 
     size_t size() const { return ids_.size(); }

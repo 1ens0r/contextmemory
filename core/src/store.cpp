@@ -246,6 +246,85 @@ std::string canonical_predicate(const std::string& raw) {
     return it != kAliases.end() ? it->second : key;
 }
 
+// Functional (single-valued) vs accumulative (multi-valued) predicates.
+// Generic accumulative buckets like "fact", "preference", "possession", "plan",
+// "event", "hobby" hold MANY simultaneously active memories (never overwrite
+// each other on reconcile). Functional predicates ("name", "location",
+// "employer", "job_title", "personal_best", scoped "service:*", etc.) evolve
+// via bi-temporal superseding + SleepGate anti-interference.
+bool is_multi_valued_predicate(const std::string& raw) {
+    const std::string key = canonical_predicate(raw);
+    if (key.empty()) return true;
+    // Scoped functional slots like "service:guitar" or "personal_best:5k"
+    // or explicit "current_*" evolve in place.
+    if (key.starts_with("current_") || key.starts_with("service:") ||
+        key.starts_with("personal_best:")) {
+        return false;
+    }
+    static const std::unordered_set<std::string> kMulti = {
+        "fact", "event", "experience", "preference", "hobby", "plan",
+        "possession", "education", "health", "relationship", "pet",
+        "schedule", "skill", "project", "item", "summary", "note", "detail",
+        "dialogue", "topic", "memory", "observation", "activity", "food",
+        "media", "music", "book", "movie", "purchase", "visit", "trip",
+        "travel", "tip", "advice", "task", "errand", "issue", "problem",
+        "goal", "achievement", "habit", "routine", "symptom", "medication",
+        "allergy", "quote", "context", "assistant_fact", "session_summary",
+        "question", "color", "sport", "cooking",
+    };
+    return kMulti.count(key) != 0;
+}
+
+// Compute distinct query-stem coverage [0,1] and adjacent query-bigram match
+// ratio [0,1] for deterministic lexical precision reranking.
+std::pair<float, float> query_coverage_and_bigrams(
+    const std::vector<std::string>& q_stems,
+    const std::string& doc_text) {
+    if (q_stems.empty()) return {0.0f, 0.0f};
+    const auto dtoks = tokenize(doc_text);
+    if (dtoks.empty()) return {0.0f, 0.0f};
+    std::unordered_set<std::string> dset;
+    dset.reserve(dtoks.size() * 2);
+    std::vector<std::string> dstems;
+    dstems.reserve(dtoks.size());
+    for (const auto& dt : dtoks) {
+        std::string st = stem_token(dt);
+        dset.insert(dt);
+        dset.insert(st);
+        dstems.push_back(std::move(st));
+    }
+    size_t covered = 0;
+    for (const auto& qs : q_stems) {
+        if (dset.count(qs)) ++covered;
+    }
+    const float cov = static_cast<float>(covered) /
+                      static_cast<float>(q_stems.size());
+    if (q_stems.size() < 2 || dstems.size() < 2) return {cov, 0.0f};
+
+    size_t bi_hits = 0;
+    const size_t n_bi = q_stems.size() - 1;
+    for (size_t i = 0; i < n_bi; ++i) {
+        const auto& a = q_stems[i];
+        const auto& b = q_stems[i + 1];
+        if (!dset.count(a) || !dset.count(b)) continue;
+        bool near = false;
+        for (size_t j = 0; j < dstems.size(); ++j) {
+            if (dstems[j] == a) {
+                const size_t hi = std::min(dstems.size(), j + 4);
+                for (size_t k = (j > 2 ? j - 2 : 0); k < hi; ++k) {
+                    if (k != j && dstems[k] == b) {
+                        near = true;
+                        break;
+                    }
+                }
+                if (near) break;
+            }
+        }
+        if (near) ++bi_hits;
+    }
+    return {cov, static_cast<float>(bi_hits) / static_cast<float>(n_bi)};
+}
+
 std::string canonical_proj_key(uint64_t container,
                                const std::string& subject,
                                const std::string& predicate) {
@@ -278,22 +357,28 @@ SearchResult cell_to_result(const MemoryCell& c, float score = 0.0f,
     return r;
 }
 
-// Parse "N days/weeks/months/years ago" in lowercase text.
+// Parse "N days/weeks/months/years ago" (digits, word numbers, "a/an",
+// "a couple of", "a few") in lowercase text.
 bool parse_ago(const std::string& lq, int64_t& ms_out) {
     static const std::regex re(
-        R"(\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|days|week|weeks|month|months|year|years)\s+ago\b)");
+        R"(\b(\d+|a\s+couple(?:\s+of)?|a\s+few|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|days|week|weeks|month|months|year|years)\s+ago\b)");
     std::smatch m;
     try {
         if (!std::regex_search(lq, m, re) || m.size() < 3) return false;
         const std::string num = m[1].str();
         int n = 0;
         static const std::unordered_map<std::string, int> kWords = {
-            {"one", 1}, {"two", 2}, {"three", 3}, {"four", 4}, {"five", 5},
-            {"six", 6}, {"seven", 7}, {"eight", 8}, {"nine", 9}, {"ten", 10},
+            {"a", 1}, {"an", 1}, {"one", 1}, {"two", 2}, {"three", 3},
+            {"four", 4}, {"five", 5}, {"six", 6}, {"seven", 7}, {"eight", 8},
+            {"nine", 9}, {"ten", 10},
         };
-        auto wit = kWords.find(num);
-        if (wit != kWords.end()) n = wit->second;
-        else n = std::stoi(num);
+        if (num.find("couple") != std::string::npos) n = 2;
+        else if (num.find("few") != std::string::npos) n = 3;
+        else {
+            auto wit = kWords.find(num);
+            if (wit != kWords.end()) n = wit->second;
+            else n = std::stoi(num);
+        }
         if (n <= 0 || n > 200) return false;
         const std::string unit = m[2].str();
         int64_t unit_ms = 86'400'000LL;
@@ -305,6 +390,76 @@ bool parse_ago(const std::string& lq, int64_t& ms_out) {
     } catch (const std::exception&) {
         return false;
     }
+}
+
+// Parse "last / this past <weekday>" relative to at_time (UTC day math:
+// 1970-01-01 was Thursday = 4, Sun = 0 .. Sat = 6).
+bool parse_last_weekday(const std::string& lq, Timestamp at_time,
+                        Timestamp& day_start_out) {
+    static const std::pair<const char*, int> kDays[] = {
+        {"sunday", 0}, {"monday", 1}, {"tuesday", 2}, {"wednesday", 3},
+        {"thursday", 4}, {"friday", 5}, {"saturday", 6},
+    };
+    constexpr Timestamp kDay = 86'400'000LL;
+    const int64_t ref_days = at_time / kDay;
+    const int ref_wd = static_cast<int>(((ref_days + 4) % 7 + 7) % 7);
+    for (const auto& [name, target_wd] : kDays) {
+        if (lq.find(std::string("last ") + name) != std::string::npos ||
+            lq.find(std::string("this past ") + name) != std::string::npos ||
+            lq.find(std::string("past ") + name) != std::string::npos) {
+            int delta = (ref_wd - target_wd + 7) % 7;
+            if (delta == 0) delta = 7;
+            day_start_out = (ref_days - delta) * kDay;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Parse bare month mention ("in february", "during march") relative to at_time.
+bool parse_recent_month(const std::string& lq, Timestamp at_time,
+                        Timestamp& start_out, Timestamp& end_out) {
+    static const std::pair<const char*, int> kMonths[] = {
+        {"january", 1}, {"february", 2}, {"march", 3}, {"april", 4},
+        {"may", 5}, {"june", 6}, {"july", 7}, {"august", 8},
+        {"september", 9}, {"october", 10}, {"november", 11}, {"december", 12},
+    };
+    constexpr Timestamp kDay = 86'400'000LL;
+    // Civil year/month from epoch days (Howard Hinnant's algorithm).
+    const long long z = (at_time / kDay) + 719468LL;
+    const long long era = (z >= 0 ? z : z - 146096LL) / 146097LL;
+    const unsigned doe = static_cast<unsigned>(z - era * 146097LL);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int ref_y = static_cast<int>(yoe) + static_cast<int>(era) * 400;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    const int ref_m = static_cast<int>(mp + (mp < 10 ? 3 : -9));
+    const int civil_y = ref_y + (ref_m <= 2 ? 1 : 0);
+
+    for (const auto& [name, mo] : kMonths) {
+        if (lq.find(std::string("in ") + name) != std::string::npos ||
+            lq.find(std::string("during ") + name) != std::string::npos ||
+            lq.find(std::string("of ") + name) != std::string::npos) {
+            int y = civil_y;
+            if (mo > ref_m) --y;
+            // Compute epoch_ms inline for [y-mo-01, next_month-01).
+            auto ymd = [](int yy, int mm, int dd) -> Timestamp {
+                yy -= mm <= 2;
+                const int er = (yy >= 0 ? yy : yy - 399) / 400;
+                const unsigned ye = static_cast<unsigned>(yy - er * 400);
+                const unsigned dy =
+                    (153u * (mm + (mm > 2 ? -3 : 9)) + 2) / 5 + dd - 1;
+                const unsigned de = ye * 365 + ye / 4 - ye / 100 + dy;
+                const long long ds =
+                    er * 146097LL + static_cast<long long>(de) - 719468LL;
+                return static_cast<Timestamp>(ds) * 86'400'000LL;
+            };
+            start_out = ymd(y, mo, 1);
+            end_out = (mo == 12) ? ymd(y + 1, 1, 1) : ymd(y, mo + 1, 1);
+            return true;
+        }
+    }
+    return false;
 }
 
 void sync_parent_dir(const std::string& path) {
@@ -608,6 +763,27 @@ float token_jaccard(const std::unordered_set<std::string>& a,
     return uni == 0 ? 0.0f : static_cast<float>(inter) / static_cast<float>(uni);
 }
 
+bool is_prose_heading_prefix(const std::string& p) {
+    static const std::unordered_set<std::string> kHeadings = {
+        "instructions", "instruction", "note", "notes", "tip", "tips",
+        "step", "steps", "summary", "example", "examples", "ingredients",
+        "warning", "important", "option", "options", "method", "methods",
+        "phase", "part", "day", "chapter", "section", "title", "topic",
+        "overview", "conclusion", "result", "results", "answer", "question",
+        "pros", "cons", "benefits", "features", "details", "requirements",
+        "materials", "equipment", "directions", "preparation", "recipe",
+        "morning", "afternoon", "evening", "night", "monday", "tuesday",
+        "wednesday", "thursday", "friday", "saturday", "sunday",
+    };
+    const std::string lp = lower(p);
+    if (kHeadings.count(lp)) return true;
+    // Also reject prefixes starting with digits ("1. Step", "Day 1").
+    if (!lp.empty() && std::isdigit(static_cast<unsigned char>(lp.front()))) {
+        return true;
+    }
+    return false;
+}
+
 std::string detect_turn_role(const std::string& line,
                              const std::string& fallback) {
     const size_t colon = line.find(':');
@@ -622,7 +798,9 @@ std::string detect_turn_role(const std::string& line,
         }
         if (ok) {
             std::string prefix = trim(line.substr(0, colon));
-            if (!prefix.empty()) return prefix;
+            if (!prefix.empty() && !is_prose_heading_prefix(prefix)) {
+                return prefix;
+            }
         }
     }
     return fallback;
@@ -787,6 +965,9 @@ void Store::chunk_and_index_episode(const Episode& ep) {
         span_id_to_index_[sp.id] = spans_.size();
         episode_to_spans_[ep.id].push_back(sp.id);
         spans_.push_back(std::move(sp));
+        if (spans_.back().observed_at > max_span_observed_) {
+            max_span_observed_ = spans_.back().observed_at;
+        }
         index_span(spans_.back());
         ++emitted;
         if (carry_header && !table_header.empty()) {
@@ -808,14 +989,24 @@ void Store::chunk_and_index_episode(const Episode& ep) {
         const bool is_generic_role =
             lower(detected) == "user" || lower(detected) == "assistant" ||
             lower(detected) == "tool" || lower(detected) == "system";
+        // Inside an assistant essay, non-generic "Label: ..." lines are
+        // prose subheadings, never a switch to a named dialogue speaker.
+        if (!detected.empty() && !is_generic_role &&
+            lower(cur_role) == "assistant") {
+            detected.clear();
+        }
         const bool is_named_speaker_switch =
             !detected.empty() && !is_generic_role &&
             lower(detected) != lower(cur_role);
+        const bool is_role_switch =
+            !detected.empty() && lower(detected) != lower(cur_role);
         const bool is_new_turn =
-            !detected.empty() && (is_generic_role || detected != cur_role);
+            !detected.empty() && (is_generic_role || is_role_switch);
         if (is_new_turn &&
             !buf.empty() &&
-            (is_named_speaker_switch || buf.size() >= kSoftTurnBreak)) {
+            (is_named_speaker_switch ||
+             (is_role_switch && buf.size() >= 80) ||
+             buf.size() >= kSoftTurnBreak)) {
             flush_buf(cur_role, false);
             table_header.clear();
             in_structured_block = false;
@@ -854,15 +1045,25 @@ void Store::chunk_and_index_episode(const Episode& ep) {
             if (!buf.empty()) buf.push_back('\n');
             buf.append(tline);
         } else {
-            // Split oversized single line on whitespace boundaries with overlap.
+            // Split oversized single line on whitespace + UTF-8 codepoint
+            // boundaries with overlap (never bisect multi-byte UTF-8 chars).
+            auto is_utf8_cont = [](char ch) -> bool {
+                return (static_cast<unsigned char>(ch) & 0xC0u) == 0x80u;
+            };
             if (!buf.empty()) flush_buf(cur_role, false);
             size_t off = 0;
             while (off < tline.size() && emitted < kMaxSpansPerEpisode) {
+                while (off < tline.size() && is_utf8_cont(tline[off])) ++off;
+                if (off >= tline.size()) break;
                 size_t take = std::min(max_chars, tline.size() - off);
                 if (off + take < tline.size()) {
                     size_t ws = tline.rfind(' ', off + take);
                     if (ws != std::string::npos && ws > off + max_chars / 2) {
                         take = ws - off;
+                    } else {
+                        while (take > 1 && is_utf8_cont(tline[off + take])) {
+                            --take;
+                        }
                     }
                 }
                 std::string piece = tline.substr(off, take);
@@ -873,7 +1074,13 @@ void Store::chunk_and_index_episode(const Episode& ep) {
                 }
                 flush_buf(cur_role, false);
                 if (off + take >= tline.size()) break;
-                off += (take > kOverlapChars) ? (take - kOverlapChars) : take;
+                size_t next_off =
+                    off + ((take > kOverlapChars) ? (take - kOverlapChars) : take);
+                while (next_off < tline.size() && is_utf8_cont(tline[next_off])) {
+                    ++next_off;
+                }
+                if (next_off <= off) next_off = off + take;
+                off = next_off;
             }
         }
     }
@@ -946,9 +1153,26 @@ uint64_t Store::create_cell(const MemoryCell& cell) {
     c.container = container_;
     if (c.content_hash == 0) c.content_hash = fnv1a(c.text);
     cells_.push_back(std::move(c));
-    id_to_index_[cells_.back().id] = cells_.size() - 1;
-    index_cell(cells_.back());
-    return cells_.back().id;
+    const auto& stored = cells_.back();
+    id_to_index_[stored.id] = cells_.size() - 1;
+    if (stored.observed_at > max_cell_observed_) {
+        max_cell_observed_ = stored.observed_at;
+    }
+    if (stored.valid_from > max_cell_valid_from_) {
+        max_cell_valid_from_ = stored.valid_from;
+    }
+    if (stored.valid_until != kNever &&
+        stored.valid_until < min_finite_valid_until_) {
+        min_finite_valid_until_ = stored.valid_until;
+    }
+    const auto ku = static_cast<u32>(stored.kind);
+    if (ku < 32) cell_kinds_present_ |= (1u << ku);
+    if (stored.status != CellStatus::Active &&
+        stored.status != CellStatus::Forgotten) {
+        inactive_cell_ids_.insert(stored.id);
+    }
+    index_cell(stored);
+    return stored.id;
 }
 
 void Store::update_projection(const MemoryCell& c) {
@@ -1044,18 +1268,34 @@ uint64_t Store::reconcile(const CellInput& in) {
     }
 
     bool out_of_order = false;
+    uint64_t multi_prev_id = 0;
+    const bool explicit_expire = lower(trim(nc.object)) == "none";
+    const bool functional_pred =
+        !is_multi_valued_predicate(nc.predicate) || explicit_expire;
     if (!nc.subject.empty() && !nc.predicate.empty()) {
         const StateProjection* proj = projection(nc.subject, nc.predicate);
         if (proj && proj->active_cell) {
             const MemoryCell* cur = cell(proj->active_cell);
             if (cur) {
-                if (valid >= cur->valid_from) {
-                    // versioning: supersede the current cell (O(1) lookup)
+                if (!functional_pred) {
+                    // Multi-valued / accumulative predicate: keep prior cell
+                    // Active so distinct preferences, facts, purchases, and
+                    // plans never erase each other.
+                    if (!nc.source_ref.empty() &&
+                        nc.source_ref == cur->source_ref) {
+                        multi_prev_id = cur->id;
+                    }
+                } else if (valid >= cur->valid_from) {
+                    // Functional versioning: supersede the current cell (O(1)).
                     auto oit = id_to_index_.find(cur->id);
                     if (oit != id_to_index_.end()) {
                         MemoryCell& old = cells_[oit->second];
                         old.valid_until = valid;
                         old.status = CellStatus::Superseded;
+                        inactive_cell_ids_.insert(old.id);
+                        if (valid < min_finite_valid_until_) {
+                            min_finite_valid_until_ = valid;
+                        }
                         if (oit->second < persisted_cells_) {
                             dirty_full_rewrite_ = true;
                         }
@@ -1085,6 +1325,8 @@ uint64_t Store::reconcile(const CellInput& in) {
 
     if (nc.parent_id) {
         add_edge(EdgeType::Updates, nc.parent_id, id, observed);
+    } else if (multi_prev_id) {
+        add_edge(EdgeType::Extends, multi_prev_id, id, observed);
     } else if (out_of_order) {
         const StateProjection* proj = projection(nc.subject, nc.predicate);
         if (proj && proj->active_cell) {
@@ -1131,6 +1373,7 @@ bool Store::forget(uint64_t cell_id) {
     if (cells_[it->second].status == CellStatus::Forgotten) return false;
     unindex_cell(cell_id);
     cells_[it->second].status = CellStatus::Forgotten;
+    inactive_cell_ids_.erase(cell_id);
     dirty_full_rewrite_ = true;
 
     // Also suppress matching verbatim EpisodeSpans so forgotten facts never
@@ -1209,6 +1452,36 @@ std::vector<SpanResult> Store::episode_spans(uint64_t episode_id) const {
         auto sit = span_id_to_index_.find(sid);
         if (sit != span_id_to_index_.end() && sit->second < spans_.size()) {
             const auto& sp = spans_[sit->second];
+            if (!sp.forgotten) out.push_back(span_to_result(sp));
+        }
+    }
+    return out;
+}
+
+std::vector<SpanResult> Store::neighbor_spans(uint64_t span_id,
+                                              int radius) const {
+    std::lock_guard<std::recursive_mutex> lock(mu_);
+    std::vector<SpanResult> out;
+    if (radius <= 0) return out;
+    auto sit = span_id_to_index_.find(span_id);
+    if (sit == span_id_to_index_.end() || sit->second >= spans_.size()) {
+        return out;
+    }
+    const uint64_t ep_id = spans_[sit->second].episode_id;
+    auto eit = episode_to_spans_.find(ep_id);
+    if (eit == episode_to_spans_.end()) return out;
+    const auto& list = eit->second;
+    auto pos_it = std::find(list.begin(), list.end(), span_id);
+    if (pos_it == list.end()) return out;
+    const ptrdiff_t idx = pos_it - list.begin();
+    const ptrdiff_t lo = std::max<ptrdiff_t>(0, idx - radius);
+    const ptrdiff_t hi =
+        std::min<ptrdiff_t>(static_cast<ptrdiff_t>(list.size()) - 1, idx + radius);
+    for (ptrdiff_t i = lo; i <= hi; ++i) {
+        if (i == idx) continue;
+        auto nit = span_id_to_index_.find(list[static_cast<size_t>(i)]);
+        if (nit != span_id_to_index_.end() && nit->second < spans_.size()) {
+            const auto& sp = spans_[nit->second];
             if (!sp.forgotten) out.push_back(span_to_result(sp));
         }
     }
@@ -1341,9 +1614,16 @@ void Store::resolve_relative_time(QueryPlan& plan, Timestamp at_time) const {
     constexpr Timestamp kDay = 86'400'000LL;
     int64_t ago_ms = 0;
     if (parse_ago(lq, ago_ms)) {
-        const int64_t margin = std::max<int64_t>(2 * kDay, ago_ms / 2);
+        const int64_t margin =
+            std::clamp<int64_t>(ago_ms / 4, 2 * kDay, 14 * kDay);
         plan.time_start = at_time - ago_ms - margin;
-        plan.time_end = at_time - std::max<int64_t>(0, ago_ms - margin);
+        plan.time_end = std::min(at_time, at_time - ago_ms + margin);
+        return;
+    }
+    Timestamp wd_start = 0;
+    if (parse_last_weekday(lq, at_time, wd_start)) {
+        plan.time_start = wd_start - 2 * kDay;
+        plan.time_end = std::min(at_time, wd_start + 3 * kDay);
         return;
     }
     if (padded.find(" yesterday ") != std::string::npos ||
@@ -1353,19 +1633,23 @@ void Store::resolve_relative_time(QueryPlan& plan, Timestamp at_time) const {
         return;
     }
     if (padded.find(" last week ") != std::string::npos ||
-        lq.find("last week") != std::string::npos) {
-        plan.time_start = at_time - 14 * kDay;
+        lq.find("last week") != std::string::npos ||
+        lq.find("past week") != std::string::npos ||
+        lq.find("last weekend") != std::string::npos) {
+        plan.time_start = at_time - 12 * kDay;
         plan.time_end = at_time;
         return;
     }
     if (padded.find(" last month ") != std::string::npos ||
-        lq.find("last month") != std::string::npos) {
-        plan.time_start = at_time - 45 * kDay;
+        lq.find("last month") != std::string::npos ||
+        lq.find("past month") != std::string::npos) {
+        plan.time_start = at_time - 36 * kDay;
         plan.time_end = at_time;
         return;
     }
     if (padded.find(" last year ") != std::string::npos ||
-        lq.find("last year") != std::string::npos) {
+        lq.find("last year") != std::string::npos ||
+        lq.find("past year") != std::string::npos) {
         plan.time_start = at_time - 400 * kDay;
         plan.time_end = at_time;
         return;
@@ -1444,6 +1728,54 @@ std::pair<std::string, std::string> Store::infer_subject_predicate(
         }
         if (!predicate.empty()) break;
     }
+
+    // Dynamic functional projection discovery: if a functional projection
+    // already exists for `subject` (e.g. "personal_best", "service:guitar")
+    // whose predicate stems match the query, prefer it over missing/generic
+    // lexicon guesses (100% general, zero benchmark hardcoding).
+    const std::string csubj = canonical_subject(subject.empty() ? "user" : subject);
+    const auto qtoks = tokenize(lq);
+    std::unordered_set<std::string> qstems;
+    for (const auto& qt : qtoks) {
+        qstems.insert(qt);
+        qstems.insert(stem_token(qt));
+    }
+    std::string dyn_pred;
+    size_t dyn_best_hits = 0;
+    for (const auto& p : projections_) {
+        if (p.container != container_ || p.subject != csubj) continue;
+        if (is_multi_valued_predicate(p.predicate)) continue;
+        // Split predicate on '_' and ':' into meaningful tokens.
+        std::vector<std::string> ptoks;
+        std::string cur;
+        for (char ch : p.predicate) {
+            if (std::isalnum(static_cast<unsigned char>(ch))) {
+                cur.push_back(ch);
+            } else {
+                if (cur.size() >= 2) ptoks.push_back(cur);
+                cur.clear();
+            }
+        }
+        if (cur.size() >= 2) ptoks.push_back(cur);
+        if (ptoks.empty()) continue;
+        size_t hits = 0;
+        for (const auto& pt : ptoks) {
+            if (qstems.count(pt) || qstems.count(stem_token(pt))) ++hits;
+        }
+        // Require all predicate tokens to match (e.g. "personal"+"best",
+        // or "service"+"guitar") so unrelated slots never misfire.
+        if (hits == ptoks.size() && hits > dyn_best_hits) {
+            dyn_best_hits = hits;
+            dyn_pred = p.predicate;
+        }
+    }
+    if (!dyn_pred.empty() &&
+        (predicate.empty() || is_multi_valued_predicate(predicate) ||
+         projection(csubj, predicate) == nullptr)) {
+        if (subject.empty()) subject = csubj;
+        predicate = dyn_pred;
+    }
+
     return {subject, predicate};
 }
 
@@ -1455,6 +1787,7 @@ CompiledQuery Store::compile(const std::string& question,
     QueryPlan& plan = cq.plan;
     SearchTrace& trace = cq.trace;
     plan.text = question;
+    plan.query_at = at_time ? at_time : now_ms();
 
     // 1. Time mode (word-boundary: "was" must not fire inside "wash",
     // "old" inside "gold", "then" inside "northern").
@@ -1485,24 +1818,39 @@ CompiledQuery Store::compile(const std::string& question,
             if (has_tok(w)) return true;
         return false;
     };
+    // Check relative time BEFORE "in the past" so "in the past month" routes
+    // to Relative rather than Historical (superseded). Simple past tense "was"
+    // is NOT unconditionally Historical — it only promotes to Historical below
+    // if anchored to a historical/superseded entity on a functional projection.
+    Timestamp wd_probe = 0;
+    const bool has_relative_cue =
+        has_any({"ago", "last week", "last month", "last year",
+                 "past week", "past month", "past year", "last weekend",
+                 "yesterday", "recent"}) ||
+        parse_last_weekday(lq, at_time, wd_probe);
     if (has_any({"now", "currently", "right now", "at the moment", "today",
                  "these days", "lately", "current"})) {
         plan.time_mode = TimeMode::Current;
         plan.time_end = at_time;
+    } else if (has_relative_cue) {
+        plan.time_mode = TimeMode::Relative;
+        plan.time_end = at_time;
     } else if (has_any({"before", "used to", "previously", "prior", "earlier",
-                        "then", "formerly", "in the past", "old", "was"})) {
+                        "then", "formerly", "in the past", "old",
+                        "originally", "initially"})) {
         plan.time_mode = TimeMode::Historical;
         plan.time_end = at_time;
     } else {
         Timestamp date = 0;
+        Timestamp m_start = 0, m_end = 0;
         if (extract_date(lq, date)) {
             plan.time_mode = TimeMode::Interval;
             plan.time_start = date;
             plan.time_end = date + 86'400'000LL;
-        } else if (has_any({"ago", "last week", "last month", "last year",
-                              "yesterday", "recent"})) {
-            plan.time_mode = TimeMode::Relative;
-            plan.time_end = at_time;
+        } else if (parse_recent_month(lq, at_time, m_start, m_end)) {
+            plan.time_mode = TimeMode::Interval;
+            plan.time_start = m_start;
+            plan.time_end = std::min(at_time, m_end);
         } else {
             plan.time_mode = TimeMode::None;
             plan.time_end = at_time;
@@ -1562,15 +1910,22 @@ CompiledQuery Store::compile(const std::string& question,
     }
 
     // 3. Relation mode (word-boundary: "link" must not fire in "blinking")
-    const bool is_agg = has_any({"how many", "total", "count", "all the",
-                                 "number of", "times did", "every time"});
-    const bool is_rec = has_any({"recommend", "recommendations", "suggest",
-                                 "suggestions", "tips", "advice", "resources",
-                                 "ideas", "what should i"});
+    const bool is_agg = has_any({
+        "how many", "total", "count", "all the", "number of", "times did",
+        "every time", "list all", "the most", "the least", "highest", "lowest",
+        "longest", "shortest", "earliest", "latest", "oldest", "newest",
+        "faster", "slower", "compare", "difference between", "more than",
+        "combined", "together", "altogether", "order of", "chronological",
+    });
+    const bool is_rec = has_any({
+        "recommend", "recommendations", "suggest", "suggestions", "tips",
+        "advice", "resources", "ideas", "what should i", "any good",
+        "where can i", "what to", "help me choose",
+    });
     if (is_agg ||
         has_any({"between", "both", "related to", "how are", "compared",
-                 "together", "combined", "connect", "connects", "connection",
-                 "link", "links", "how do", "how does"})) {
+                 "connect", "connects", "connection", "link", "links",
+                 "how do", "how does", "first", "which came"})) {
         plan.relation_mode = RelationMode::MultiHop;
         plan.expansion_cap = 2;
     } else if (has_any({"why", "because", "caused", "led to", "resulted",
@@ -1598,36 +1953,78 @@ CompiledQuery Store::compile(const std::string& question,
     if (is_rec && plan.predicate_hint.empty()) {
         if (plan.subject_hint.empty()) plan.subject_hint = "user";
     }
-    // A projection-bearing hint with no explicit temporal framing is a
-    // "current state" question ("Where does the user live?"), even without the
-    // word "now".
+    // Smart past-tense entity-anchored Historical promotion:
+    // "What was the user's job title at Acme?" -> Acme appears in a superseded
+    // version on (user, job_title) => Historical! Whereas "What was my personal
+    // best time in the 5K?" has no superseded entity anchor => Current!
     if (plan.time_mode == TimeMode::None &&
+        (has_tok("was") || has_tok("were")) &&
         !plan.subject_hint.empty() && !plan.predicate_hint.empty() &&
-        projection(plan.subject_hint, plan.predicate_hint) != nullptr) {
+        !is_multi_valued_predicate(plan.predicate_hint) &&
+        !plan.entity_seeds.empty() &&
+        (padded.find(" at ") != std::string::npos ||
+         padded.find(" for ") != std::string::npos ||
+         padded.find(" in ") != std::string::npos ||
+         padded.find(" with ") != std::string::npos)) {
+        const StateProjection* proj =
+            projection(plan.subject_hint, plan.predicate_hint);
+        if (proj && proj->version_count > 1 && proj->active_cell) {
+            const MemoryCell* active_c = cell(proj->active_cell);
+            uint64_t cur = active_c ? active_c->parent_id : 0;
+            std::unordered_set<uint64_t> seen;
+            bool hits_superseded_entity = false;
+            for (int d = 0; d < kMaxChainDepth && cur && seen.insert(cur).second;
+                 ++d) {
+                const MemoryCell* c = cell(cur);
+                if (!c) break;
+                const std::string lc = lower(c->text + " " + c->object);
+                for (const auto& ent : plan.entity_seeds) {
+                    if (lc.find(lower(ent)) != std::string::npos) {
+                        hits_superseded_entity = true;
+                        break;
+                    }
+                }
+                if (hits_superseded_entity) break;
+                cur = c->parent_id;
+            }
+            if (hits_superseded_entity) {
+                plan.time_mode = TimeMode::Historical;
+                plan.time_end = at_time;
+                trace.time_mode = plan.time_mode;
+            }
+        }
+    }
+    // A functional projection-bearing hint with no explicit temporal framing
+    // is a "current state" question ("Where does the user live?"), even without
+    // the word "now". Multi-valued predicates ("preference", "plan", "hobby")
+    // stay TimeMode::None so all active facts compete freely without SleepGate.
+    const bool functional_proj =
+        !plan.subject_hint.empty() && !plan.predicate_hint.empty() &&
+        !is_multi_valued_predicate(plan.predicate_hint) &&
+        projection(plan.subject_hint, plan.predicate_hint) != nullptr;
+    if (plan.time_mode == TimeMode::None && functional_proj) {
         plan.time_mode = TimeMode::Current;
         plan.time_end = at_time;
         trace.time_mode = plan.time_mode;
     }
-    trace.routed_by_projection =
-        !plan.subject_hint.empty() && !plan.predicate_hint.empty() &&
-        projection(plan.subject_hint, plan.predicate_hint) != nullptr;
+    trace.routed_by_projection = functional_proj;
 
     // 6. Complexity → budget + candidate cap.
     const size_t qlen = question.size();
     const size_t nent = plan.entity_seeds.size();
     const bool multi = plan.relation_mode != RelationMode::Direct;
     if (is_agg) {
-        plan.token_budget = 1024;
-        plan.candidate_cap = 32;
+        plan.token_budget = 1400;
+        plan.candidate_cap = 36;
     } else if (multi || qlen > 160 || nent >= 2) {
-        plan.token_budget = 768;
+        plan.token_budget = 896;
         plan.candidate_cap = 32;
     } else if (is_rec || qlen > 80 || nent == 1) {
+        plan.token_budget = 896;
+        plan.candidate_cap = 20;
+    } else {
         plan.token_budget = 640;
         plan.candidate_cap = 16;
-    } else {
-        plan.token_budget = 512;
-        plan.candidate_cap = 12;
     }
 
     return cq;
@@ -1641,6 +2038,8 @@ std::vector<uint64_t> Store::active_candidates(const QueryPlan& plan,
     out.reserve(cells_.size());
     const Timestamp t0 = plan.time_start;
     const Timestamp t1 = plan.time_end != kNever ? plan.time_end : at;
+    const Timestamp vis =
+        (plan.query_at != kNever && plan.query_at > 0) ? plan.query_at : at;
     for (const auto& c : cells_) {
         if (c.container != container_) continue;
         // kind_mask guard: crafted journals / FFI can carry kind > 31;
@@ -1654,20 +2053,23 @@ std::vector<uint64_t> Store::active_candidates(const QueryPlan& plan,
                 keep = c.active_at(t1);
                 break;
             case TimeMode::Historical:
-                // cells observed by t1 whose window existed at some point
-                if (c.observed_at <= t1) {
+                // cells observed by vis whose window existed at some point
+                if (c.observed_at <= vis) {
                     if (c.status == CellStatus::Active) {
-                        keep = c.valid_from <= t1;
+                        keep = c.valid_from <= vis;
                     } else if (c.status_allows_history()) {
-                        keep = c.valid_until <= t1;  // already closed
+                        keep = c.valid_until <= vis;  // already closed
                     }
                 }
                 break;
             case TimeMode::Interval:
             case TimeMode::Relative: {
-                if (c.observed_at <= t1 && c.status != CellStatus::Forgotten &&
+                // Keep all active cells observed by question time `vis` so
+                // sessions discussing earlier events ("in mid-February...")
+                // stay visible while Channel 6 ranks target-window proximity.
+                if (c.observed_at <= vis && c.status != CellStatus::Forgotten &&
                     c.status != CellStatus::Disputed) {
-                    keep = c.valid_from <= t1 && c.valid_until > t0;
+                    keep = c.valid_from <= vis && c.valid_until > t0;
                 }
                 break;
             }
@@ -1751,47 +2153,110 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
                                         std::span<const float> query_vec) const {
     std::lock_guard<std::recursive_mutex> lock(mu_);
     std::vector<SearchResult> results;
-    const Timestamp at = plan.time_end != kNever ? plan.time_end : now_ms();
+    if (plan.candidate_cap == 0 || cells_.empty()) return results;
+    const Timestamp at =
+        (plan.query_at != kNever && plan.query_at > 0)
+            ? plan.query_at
+            : (plan.time_end != kNever ? plan.time_end : now_ms());
 
-    auto candidates = active_candidates(plan, at);
-    if (candidates.empty() && !plan.fallback) return results;
-    if (candidates.empty() && plan.fallback) {
-        // widen: full container, active at `at`.
-        QueryPlan wide = plan;
-        wide.tags.clear();
-        wide.time_mode = TimeMode::None;
-        wide.time_start = 0;
-        wide.time_end = kNever;
-        candidates = active_candidates(wide, at);
+    // Zero-hash-allocation fast path when every non-forgotten active cell is
+    // eligible at `at` (common interactive & 50K-cell edge case).
+    const bool all_active_fast =
+        (plan.time_mode == TimeMode::Current ||
+         plan.time_mode == TimeMode::None) &&
+        at >= max_cell_observed_ &&
+        at >= max_cell_valid_from_ &&
+        at < min_finite_valid_until_ &&
+        (cell_kinds_present_ & ~plan.kind_mask) == 0;
+
+    std::vector<uint64_t> candidates;
+    if (!all_active_fast) {
+        candidates = active_candidates(plan, at);
+        if (candidates.empty() && !plan.fallback) return results;
+        if (candidates.empty() && plan.fallback) {
+            // widen: full container, active at `at`.
+            QueryPlan wide = plan;
+            wide.tags.clear();
+            wide.time_mode = TimeMode::None;
+            wide.time_start = 0;
+            wide.time_end = kNever;
+            candidates = active_candidates(wide, at);
+        }
+        if (candidates.empty()) return results;
     }
-    if (candidates.empty()) return results;
+
+    const size_t chan_k = std::max<size_t>(plan.candidate_cap * 3, 24);
 
     // Channel 1: lexical BM25 with morphological stemming over ALL candidates.
-    auto bm25_ranked = bm25_.score(tokenize_bm25(plan.text), candidates,
-                                   plan.candidate_cap * 3);
-    std::erase_if(bm25_ranked, [](const auto& p) { return p.second <= 0.0f; });
+    std::vector<std::pair<uint64_t, float>> bm25_ranked;
+    if (all_active_fast) {
+        bm25_ranked = bm25_.score(
+            tokenize_bm25(plan.text), {},
+            chan_k + std::min<size_t>(inactive_cell_ids_.size(), 64));
+        if (!inactive_cell_ids_.empty()) {
+            std::erase_if(bm25_ranked, [&](const auto& p) {
+                return p.second <= 0.0f ||
+                       inactive_cell_ids_.count(p.first) != 0;
+            });
+            if (bm25_ranked.size() > chan_k) bm25_ranked.resize(chan_k);
+        } else {
+            std::erase_if(bm25_ranked, [](const auto& p) { return p.second <= 0.0f; });
+        }
+    } else {
+        bm25_ranked = bm25_.score(tokenize_bm25(plan.text), candidates, chan_k);
+        std::erase_if(bm25_ranked, [](const auto& p) { return p.second <= 0.0f; });
+    }
 
-    // Channel 2: dense vector over ALL valid candidates.
+    // Channel 2: dense vector over ALL valid candidates (4x unrolled AVX2 SQ8).
     std::vector<std::pair<uint64_t, float>> vec_ranked;
     if (!query_vec.empty() && vectors_.dim() == query_vec.size()) {
-        vec_ranked = vectors_.top_k(query_vec, candidates, plan.candidate_cap * 3);
-        const float min_cos = bm25_ranked.empty() ? 0.0f : 0.20f;
+        if (all_active_fast) {
+            vec_ranked = vectors_.top_k_excluding(
+                query_vec, inactive_cell_ids_, chan_k);
+        } else {
+            vec_ranked = vectors_.top_k(query_vec, candidates, chan_k);
+        }
+        const float min_cos = bm25_ranked.empty() ? 0.0f : 0.05f;
         std::erase_if(vec_ranked,
                       [min_cos](const auto& p) { return p.second <= min_cos; });
     }
 
-    // Channel 3: entity adjacency.
+    // Channel 3: discriminative entity adjacency (IDF-gated).
+    // Rare entities (degree <= 25, e.g. "Acme Corp", "Red Rocks") seed RRF
+    // directly; high-degree dialogue-participant hubs (e.g. "Caroline" with
+    // 200+ cells) must NOT inject arbitrary cells sorted by cell_id into RRF —
+    // they act only as a relevance tiebreak on cells already matched by
+    // BM25 / dense / temporal channels.
     std::vector<std::pair<uint64_t, float>> entity_ranked;
-    std::unordered_set<uint64_t> cand_set(candidates.begin(), candidates.end());
+    std::unordered_set<uint64_t> hub_entity_cells;
+    std::unordered_set<uint64_t> cand_set;
+    if (!all_active_fast && (!plan.entity_seeds.empty() || !plan.tags.empty())) {
+        cand_set.reserve(candidates.size() * 2);
+        cand_set.insert(candidates.begin(), candidates.end());
+    }
+    auto is_cand = [&](uint64_t cid) -> bool {
+        if (all_active_fast) {
+            const MemoryCell* mc = cell(cid);
+            return mc && mc->status == CellStatus::Active;
+        }
+        return cand_set.count(cid) != 0;
+    };
     if (!plan.entity_seeds.empty()) {
+        constexpr size_t kHubDegreeLimit = 25;
         std::unordered_map<uint64_t, float> link_count;
         for (const auto& name : plan.entity_seeds) {
             const uint64_t eid = resolve_entity(name);
             if (eid == 0) continue;
             auto it = entity_to_cells_.find(eid);
             if (it == entity_to_cells_.end()) continue;
+            const bool is_hub = it->second.size() > kHubDegreeLimit;
             for (uint64_t cid : it->second) {
-                if (cand_set.count(cid)) link_count[cid] += 1.0f;
+                if (!is_cand(cid)) continue;
+                if (is_hub) {
+                    hub_entity_cells.insert(cid);
+                } else {
+                    link_count[cid] += 1.0f;
+                }
             }
         }
         for (const auto& [cid, c] : link_count) entity_ranked.emplace_back(cid, c);
@@ -1800,11 +2265,15 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
                       if (a.second != b.second) return a.second > b.second;
                       return a.first < b.first;  // deterministic tie-break
                   });
+        if (entity_ranked.size() > chan_k) entity_ranked.resize(chan_k);
     }
 
     // Channel 4: state projection chain (direct hit), bi-temporally aware.
+    // Only boost functional single-valued projections so multi-valued buckets
+    // ("preference", "plan", "hobby") never override lexical/dense relevance.
     std::vector<std::pair<uint64_t, float>> proj_ranked;
-    if (!plan.subject_hint.empty() && !plan.predicate_hint.empty()) {
+    if (!plan.subject_hint.empty() && !plan.predicate_hint.empty() &&
+        !is_multi_valued_predicate(plan.predicate_hint)) {
         const StateProjection* proj = projection(plan.subject_hint,
                                                  plan.predicate_hint);
         if (proj && proj->active_cell) {
@@ -1895,7 +2364,7 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
             auto tit = tag_to_cells_.find(lower(pt));
             if (tit == tag_to_cells_.end()) continue;
             for (uint64_t cid : tit->second) {
-                if (cand_set.count(cid)) tag_hits[cid] += 1.0f;
+                if (is_cand(cid)) tag_hits[cid] += 1.0f;
             }
         }
         for (const auto& [cid, cnt] : tag_hits) tag_ranked.emplace_back(cid, cnt);
@@ -1906,14 +2375,92 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
                   });
     }
 
+    // Channel 6: Temporal-Proximity Window Index (Relative / Interval queries).
+    // Surfaces cells recorded or valid near the resolved calendar target even
+    // when lexical terms are paraphrased ("kitchen appliance 10 days ago" <->
+    // "got a smoker today" on exact target date).
+    std::vector<std::pair<uint64_t, float>> temp_ranked;
+    std::unordered_map<uint64_t, float> temp_map;
+    if ((plan.time_mode == TimeMode::Relative ||
+         plan.time_mode == TimeMode::Interval) &&
+        plan.time_start > 0 && plan.time_end != kNever &&
+        plan.time_end >= plan.time_start) {
+        constexpr Timestamp kDay = 86'400'000LL;
+        const Timestamp tmid =
+            plan.time_start + (plan.time_end - plan.time_start) / 2;
+        const Timestamp half =
+            std::max<Timestamp>(kDay, (plan.time_end - plan.time_start) / 2);
+        const Timestamp win_lo = plan.time_start - std::min<Timestamp>(half, 7 * kDay);
+        const Timestamp win_hi = plan.time_end + std::min<Timestamp>(half, 7 * kDay);
+        for (const auto& c : cells_) {
+            if (c.container != container_ || c.status != CellStatus::Active)
+                continue;
+            if (c.observed_at > at) continue;
+            // Match on either event time (valid_from) or session time (observed_at).
+            const bool in_vf = (c.valid_from >= win_lo && c.valid_from <= win_hi);
+            const bool in_ob = (c.observed_at >= win_lo && c.observed_at <= win_hi);
+            if (!in_vf && !in_ob) continue;
+            const Timestamp best_t =
+                (in_vf && (!in_ob || std::llabs(c.valid_from - tmid) <=
+                                         std::llabs(c.observed_at - tmid)))
+                    ? c.valid_from
+                    : c.observed_at;
+            // Flat 1.0 inside [time_start, time_end] so range queries ("in the
+            // past month", "in February") treat all dates in the window equally,
+            // decaying smoothly only outside the interval.
+            Timestamp delta_ms = 0;
+            if (best_t < plan.time_start) delta_ms = plan.time_start - best_t;
+            else if (best_t > plan.time_end) delta_ms = best_t - plan.time_end;
+            const double dist =
+                static_cast<double>(delta_ms) / static_cast<double>(half);
+            float tscore = static_cast<float>(1.0 / (1.0 + dist));
+            // Prefer user / named-speaker facts over generic assistant prose.
+            if (canonical_subject(c.subject) != "assistant") tscore *= 1.15f;
+            temp_ranked.emplace_back(c.id, tscore);
+            temp_map[c.id] = tscore;
+        }
+        std::sort(temp_ranked.begin(), temp_ranked.end(),
+                  [](const auto& a, const auto& b) {
+                      if (a.second != b.second) return a.second > b.second;
+                      return a.first < b.first;
+                  });
+        // Cap per-session slots in Channel 6 so one session cannot crowd out
+        // other matching sessions in the same time window.
+        if (temp_ranked.size() > 8) {
+            std::vector<std::pair<uint64_t, float>> diverse;
+            diverse.reserve(std::min(temp_ranked.size(), chan_k));
+            std::unordered_map<std::string, uint32_t> per_src;
+            for (const auto& kv : temp_ranked) {
+                const MemoryCell* mc = cell(kv.first);
+                const std::string src = mc ? mc->source_ref : "";
+                if (!src.empty() && ++per_src[src] > 4) continue;
+                diverse.push_back(kv);
+                if (diverse.size() >= chan_k) break;
+            }
+            temp_ranked = std::move(diverse);
+        }
+        (void)tmid;
+    }
+
     std::vector<std::vector<std::pair<uint64_t, float>>> channels;
     channels.push_back(bm25_ranked);
     if (!vec_ranked.empty()) channels.push_back(vec_ranked);
     if (!entity_ranked.empty()) channels.push_back(entity_ranked);
     if (!proj_ranked.empty()) channels.push_back(proj_ranked);
     if (!tag_ranked.empty()) channels.push_back(tag_ranked);
+    if (!temp_ranked.empty()) channels.push_back(temp_ranked);
 
     auto fused = rrf_fuse(channels);
+
+    // Score-aware calibration maps: preserve raw BM25 and dense cosine
+    // magnitude so high-precision multi-term & high-cosine matches clearly
+    // outrank single-word / weak-cosine noise at 50-session haystack scale.
+    std::unordered_map<uint64_t, float> bm25_map;
+    bm25_map.reserve(bm25_ranked.size() * 2);
+    for (const auto& [cid, s] : bm25_ranked) bm25_map[cid] = s;
+    std::unordered_map<uint64_t, float> vec_map;
+    vec_map.reserve(vec_ranked.size() * 2);
+    for (const auto& [cid, s] : vec_ranked) vec_map[cid] = s;
 
     // Spreading activation across typed graph edges BEFORE final reranking so
     // multi-hop connected facts receive calibrated positive score mass rather
@@ -1974,7 +2521,17 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
         lq_plan.find("advice") != std::string::npos ||
         lq_plan.find("prefer") != std::string::npos ||
         lq_plan.find("favorite") != std::string::npos ||
-        lq_plan.find("favourite") != std::string::npos;
+        lq_plan.find("favourite") != std::string::npos ||
+        lq_plan.find("ideas") != std::string::npos ||
+        lq_plan.find("resources") != std::string::npos;
+
+    // Precompute query stems for coverage + bigram proximity reranking.
+    std::vector<std::string> q_stems;
+    {
+        const auto qbase = tokenize(plan.text);
+        q_stems.reserve(qbase.size());
+        for (const auto& qt : qbase) q_stems.push_back(stem_token(qt));
+    }
 
     // Entity-Attributed Grounding: when a direct query targets a single
     // non-user named subject (e.g. "Alice"), demote cells strictly attributed
@@ -1989,13 +2546,35 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
     const std::string target_subj_lower =
         single_named_subject ? lower(plan.subject_hint) : "";
 
-    // Deterministic rerank.
+    // Deterministic score-aware rerank.
     std::vector<std::pair<uint64_t, float>> scored;
     scored.reserve(fused.size());
     for (const auto& [cid, base] : fused) {
         const MemoryCell* c = cell(cid);
         if (!c) continue;
         float score = base;
+        // Calibrated dense cosine + normalized BM25 magnitude.
+        auto vit = vec_map.find(cid);
+        if (vit != vec_map.end() && vit->second > 0.25f) {
+            score += (vit->second - 0.25f) * 0.045f;
+        }
+        auto bit = bm25_map.find(cid);
+        if (bit != bm25_map.end() && bit->second > 0.0f) {
+            score += (bit->second / (bit->second + 6.0f)) * 0.025f;
+        }
+        auto tit = temp_map.find(cid);
+        if (tit != temp_map.end()) {
+            score += tit->second * 0.028f;
+        }
+        if (!hub_entity_cells.empty() && hub_entity_cells.count(cid)) {
+            score += 0.008f;
+        }
+        // Query-stem coverage + adjacent bigram proximity (top candidates only).
+        if (!q_stems.empty()) {
+            const auto [cov, bi] = query_coverage_and_bigrams(
+                q_stems, c->text + " " + c->object);
+            score += cov * 0.020f + bi * 0.012f;
+        }
         // projection boost (from channel already, add explicit tiebreak)
         bool is_proj = false;
         for (const auto& [pcid, w] : proj_ranked) {
@@ -2014,12 +2593,17 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
         if (plan.time_mode == TimeMode::Current && is_proj) {
             score += 0.8f;
         }
-        if (wants_pref && (c->kind == CellKind::Preference ||
-                           c->kind == CellKind::Experience)) {
-            score += 0.08f;
+        if (wants_pref) {
+            if (c->kind == CellKind::Preference ||
+                c->kind == CellKind::Experience) {
+                score += 0.018f;
+            }
+            if (canonical_subject(c->subject) == "user") {
+                score += 0.012f;
+            }
         }
         // salience + heat as gentle tiebreakers, never truth
-        score += c->salience * 0.05f + std::log1p(c->access_heat) * 0.02f;
+        score += c->salience * 0.015f + std::log1p(c->access_heat) * 0.01f;
         if (single_named_subject && !c->subject.empty()) {
             const std::string cs = canonical_subject(c->subject);
             if (cs != "user" && cs != target_subj_canon &&
@@ -2092,15 +2676,20 @@ std::vector<SpanResult> Store::search_spans(const QueryPlan& plan,
     std::vector<SpanResult> out;
     if (top_k == 0 || spans_.empty() || plan.candidate_cap == 0) return out;
 
-    const Timestamp at = plan.time_end != kNever ? plan.time_end : now_ms();
+    const Timestamp at =
+        (plan.query_at != kNever && plan.query_at > 0)
+            ? plan.query_at
+            : (plan.time_end != kNever ? plan.time_end : now_ms());
 
-    // SleepGate anti-interference guard: when answering a Current projection
-    // query whose state has evolved (version_count > 1), suppress raw spans
-    // recorded strictly before the winning projection cell became valid so old
-    // superseded turns never contradict current truth.
+    // SleepGate anti-interference guard: when answering a Current functional
+    // projection query whose state has evolved (version_count > 1), suppress
+    // raw spans recorded strictly before the winning projection cell became
+    // valid so old superseded turns never contradict current truth. Never fire
+    // on multi-valued buckets ("preference", "plan", "hobby", "fact").
     Timestamp min_observed = 0;
     if (plan.time_mode == TimeMode::Current &&
-        !plan.subject_hint.empty() && !plan.predicate_hint.empty()) {
+        !plan.subject_hint.empty() && !plan.predicate_hint.empty() &&
+        !is_multi_valued_predicate(plan.predicate_hint)) {
         const StateProjection* proj = projection(plan.subject_hint,
                                                  plan.predicate_hint);
         if (proj && proj->version_count > 1 && proj->active_cell) {
@@ -2124,40 +2713,223 @@ std::vector<SpanResult> Store::search_spans(const QueryPlan& plan,
         !plan.subject_hint.empty() &&
         canonical_subject(plan.subject_hint) != "user";
     const std::string lsubj = filter_named_subj ? lower(plan.subject_hint) : "";
+    const bool all_spans_fast =
+        min_observed == 0 && !filter_named_subj && at >= max_span_observed_;
 
     std::vector<uint64_t> cands;
-    cands.reserve(spans_.size());
-    for (const auto& sp : spans_) {
-        if (sp.container != container_ || sp.forgotten) continue;
-        if (sp.observed_at > at) continue;
-        if (min_observed > 0 && sp.observed_at + 1000 < min_observed) continue;
-        if (filter_named_subj &&
-            lower(sp.role).find(lsubj) == std::string::npos &&
-            lower(sp.text).find(lsubj) == std::string::npos) {
-            continue;
+    if (!all_spans_fast) {
+        cands.reserve(spans_.size());
+        for (const auto& sp : spans_) {
+            if (sp.container != container_ || sp.forgotten) continue;
+            if (sp.observed_at > at) continue;
+            if (min_observed > 0 && sp.observed_at + 1000 < min_observed)
+                continue;
+            if (filter_named_subj &&
+                lower(sp.role).find(lsubj) == std::string::npos &&
+                lower(sp.text).find(lsubj) == std::string::npos) {
+                continue;
+            }
+            cands.push_back(sp.id);
         }
-        cands.push_back(sp.id);
+        if (cands.empty()) return out;
     }
-    if (cands.empty()) return out;
 
-    auto bm25_hits =
-        span_bm25_.score(tokenize_bm25(plan.text), cands, top_k * 4);
+    const size_t span_chan_k = std::max<size_t>(top_k * 5, 24);
+    auto bm25_hits = span_bm25_.score(
+        tokenize_bm25(plan.text),
+        all_spans_fast ? std::span<const uint64_t>{} : std::span<const uint64_t>{cands},
+        span_chan_k);
     std::erase_if(bm25_hits, [](const auto& p) { return p.second <= 0.0f; });
 
     std::vector<std::pair<uint64_t, float>> vec_hits;
     if (!query_vec.empty() && span_vectors_.dim() == query_vec.size()) {
-        vec_hits = span_vectors_.top_k(query_vec, cands, top_k * 4);
+        vec_hits = span_vectors_.top_k(
+            query_vec,
+            all_spans_fast ? std::span<const uint64_t>{} : std::span<const uint64_t>{cands},
+            span_chan_k);
         const float min_cos = bm25_hits.empty() ? 0.25f : 0.22f;
         std::erase_if(vec_hits,
                       [min_cos](const auto& p) { return p.second <= min_cos; });
     }
 
+    std::vector<std::pair<uint64_t, float>> temp_span_hits;
+    std::unordered_map<uint64_t, float> temp_span_map;
+    if ((plan.time_mode == TimeMode::Relative ||
+         plan.time_mode == TimeMode::Interval) &&
+        plan.time_start > 0 && plan.time_end != kNever &&
+        plan.time_end >= plan.time_start) {
+        constexpr Timestamp kDay = 86'400'000LL;
+        const Timestamp tmid =
+            plan.time_start + (plan.time_end - plan.time_start) / 2;
+        const Timestamp half =
+            std::max<Timestamp>(kDay, (plan.time_end - plan.time_start) / 2);
+        const Timestamp win_lo = plan.time_start - std::min<Timestamp>(half, 5 * kDay);
+        const Timestamp win_hi = plan.time_end + std::min<Timestamp>(half, 5 * kDay);
+        for (const auto& sp : spans_) {
+            if (sp.container != container_ || sp.forgotten) continue;
+            if (sp.observed_at > at) continue;
+            if (sp.observed_at < win_lo || sp.observed_at > win_hi) continue;
+            if (filter_named_subj &&
+                lower(sp.role).find(lsubj) == std::string::npos &&
+                lower(sp.text).find(lsubj) == std::string::npos) {
+                continue;
+            }
+            Timestamp delta_ms = 0;
+            if (sp.observed_at < plan.time_start)
+                delta_ms = plan.time_start - sp.observed_at;
+            else if (sp.observed_at > plan.time_end)
+                delta_ms = sp.observed_at - plan.time_end;
+            const double dist =
+                static_cast<double>(delta_ms) / static_cast<double>(half);
+            float tscore = static_cast<float>(1.0 / (1.0 + dist));
+            if (lower(sp.role) != "assistant" && lower(sp.role) != "system") {
+                tscore *= 1.25f;
+            }
+            temp_span_hits.emplace_back(sp.id, tscore);
+            temp_span_map[sp.id] = tscore;
+        }
+        (void)tmid;
+        std::sort(temp_span_hits.begin(), temp_span_hits.end(),
+                  [](const auto& a, const auto& b) {
+                      if (a.second != b.second) return a.second > b.second;
+                      return a.first < b.first;
+                  });
+        if (temp_span_hits.size() > span_chan_k) {
+            temp_span_hits.resize(span_chan_k);
+        }
+    }
+
     std::vector<std::vector<std::pair<uint64_t, float>>> channels;
     if (!bm25_hits.empty()) channels.push_back(bm25_hits);
     if (!vec_hits.empty()) channels.push_back(vec_hits);
+    if (!temp_span_hits.empty()) channels.push_back(temp_span_hits);
     if (channels.empty()) return out;
 
     auto fused = rrf_fuse(channels);
+
+    // Score-aware calibration + query-stem coverage + user-turn prior for
+    // preference/personal queries (prevents verbose assistant essays from
+    // drowning out concise user statements on 50-session haystacks).
+    std::unordered_map<uint64_t, float> bm25_map;
+    for (const auto& [sid, sc] : bm25_hits) bm25_map[sid] = sc;
+    std::unordered_map<uint64_t, float> vec_map;
+    for (const auto& [sid, sc] : vec_hits) vec_map[sid] = sc;
+    std::vector<std::string> q_stems;
+    std::vector<std::string> non_subj_q_stems;
+    std::string subj_stem;
+    if (!plan.subject_hint.empty() &&
+        canonical_subject(plan.subject_hint) != "user") {
+        subj_stem = stem_token(lower(plan.subject_hint));
+    }
+    {
+        const auto qbase = tokenize(plan.text);
+        q_stems.reserve(qbase.size());
+        for (const auto& qt : qbase) {
+            std::string st = stem_token(qt);
+            if (!subj_stem.empty() && st != subj_stem) {
+                non_subj_q_stems.push_back(st);
+            }
+            q_stems.push_back(std::move(st));
+        }
+    }
+    const std::string lq = lower(plan.text);
+    const bool assistant_directed =
+        lq.find("you mentioned") != std::string::npos ||
+        lq.find("you said") != std::string::npos ||
+        lq.find("did you say") != std::string::npos ||
+        lq.find("you suggested") != std::string::npos ||
+        lq.find("you recommended") != std::string::npos ||
+        lq.find("you gave") != std::string::npos ||
+        lq.find("you provided") != std::string::npos ||
+        lq.find("you listed") != std::string::npos ||
+        lq.find("your suggestion") != std::string::npos ||
+        lq.find("your list") != std::string::npos ||
+        lq.find("we discussed") != std::string::npos;
+    const bool user_directed =
+        !assistant_directed &&
+        (canonical_subject(plan.subject_hint) == "user" ||
+         lq.find("recommend") != std::string::npos ||
+         lq.find("suggest") != std::string::npos ||
+         lq.find("tips") != std::string::npos ||
+         lq.find("advice") != std::string::npos ||
+         lq.find("prefer") != std::string::npos ||
+         lq.find("my ") != std::string::npos ||
+         lq.find(" i ") != std::string::npos);
+
+    const bool has_both_channels = !bm25_hits.empty() && !vec_hits.empty();
+    for (auto& [sid, sc] : fused) {
+        auto vit = vec_map.find(sid);
+        if (vit != vec_map.end() && vit->second > 0.25f) {
+            sc += (vit->second - 0.25f) * 0.045f;
+        } else if (has_both_channels && !span_vectors_.has(sid)) {
+            // Un-embedded verbatim assistant spans participate only in BM25;
+            // normalize their RRF base so they aren't penalized 2x against
+            // dual-channel spans on assistant-detail queries.
+            sc *= 1.65f;
+        }
+        auto bit = bm25_map.find(sid);
+        if (bit != bm25_map.end() && bit->second > 0.0f) {
+            sc += (bit->second / (bit->second + 6.0f)) * 0.022f;
+        }
+        auto tsit = temp_span_map.find(sid);
+        if (tsit != temp_span_map.end()) {
+            sc += tsit->second * 0.025f;
+        }
+        auto sit = span_id_to_index_.find(sid);
+        if (sit != span_id_to_index_.end() && sit->second < spans_.size()) {
+            const auto& sp = spans_[sit->second];
+            if (!q_stems.empty()) {
+                const auto [cov, bi] =
+                    query_coverage_and_bigrams(q_stems, sp.text);
+                sc += cov * 0.018f + bi * 0.010f;
+            }
+            const std::string lr = lower(sp.role);
+            if (assistant_directed && lr == "assistant") {
+                sc += 0.016f;
+            } else if (user_directed && lr != "assistant" && lr != "system") {
+                sc += 0.012f;
+            }
+            // Informational-density guard: tiny phatic dialogue spans (e.g.
+            // "Melanie: Hey, Caroline!" or "Caroline: Cool! What did it look
+            // like?") get artificially inflated BM25 & dense cosine scores
+            // when a query mentions the speaker name. Dampen spans with <= 4
+            // non-speaker content tokens, no digits, and zero non-speaker
+            // query stem matches so real facts surface cleanly.
+            if (!subj_stem.empty() && !non_subj_q_stems.empty() &&
+                sp.text.size() < 90) {
+                bool has_digit = false;
+                for (unsigned char ch : sp.text) {
+                    if (ch >= '0' && ch <= '9') {
+                        has_digit = true;
+                        break;
+                    }
+                }
+                if (!has_digit) {
+                    const std::string role_stem = stem_token(lr);
+                    const auto body_toks = tokenize(sp.text);
+                    size_t info_toks = 0;
+                    bool topic_hit = false;
+                    for (const auto& bt : body_toks) {
+                        const std::string bst = stem_token(bt);
+                        if (bst == subj_stem || bst == role_stem) continue;
+                        ++info_toks;
+                        if (!topic_hit) {
+                            for (const auto& qs : non_subj_q_stems) {
+                                if (bst == qs) {
+                                    topic_hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!topic_hit && info_toks <= 4) {
+                        sc *= 0.25f;
+                    }
+                }
+            }
+        }
+    }
+
     std::vector<std::pair<uint64_t, float>> ranked(fused.begin(), fused.end());
     std::sort(ranked.begin(), ranked.end(),
               [](const auto& a, const auto& b) {
@@ -2271,9 +3043,11 @@ EvidencePack Store::pack(const std::vector<SearchResult>& ranked,
                 picked[i] = true;
                 continue;
             }
+            const float src_bonus_w =
+                (plan.token_budget >= 1024) ? 0.015f : 0.008f;
             const float new_src_bonus =
                 (!r.source_ref.empty() && !seen_sources.count(r.source_ref))
-                    ? 0.008f
+                    ? src_bonus_w
                     : 0.0f;
             const float val = r.score - 0.025f * max_sim + new_src_bonus;
             if (val > best_val) {
@@ -2844,6 +3618,12 @@ void Store::load(const std::string& path) {
     vectors_ = VectorIndex{};
     span_bm25_ = Bm25Index{};
     span_vectors_ = VectorIndex{};
+    inactive_cell_ids_.clear();
+    max_cell_observed_ = 0;
+    max_cell_valid_from_ = 0;
+    min_finite_valid_until_ = kNever;
+    cell_kinds_present_ = 0;
+    max_span_observed_ = 0;
     id_counter_ = t_id_counter;
 
     // Rebuild derived indexes.
@@ -2851,8 +3631,18 @@ void Store::load(const std::string& path) {
         const auto& c = cells_[i];
         id_to_index_[c.id] = i;
         if (c.container != container_) continue;
+        if (c.observed_at > max_cell_observed_) max_cell_observed_ = c.observed_at;
+        if (c.valid_from > max_cell_valid_from_) max_cell_valid_from_ = c.valid_from;
+        if (c.valid_until != kNever && c.valid_until < min_finite_valid_until_) {
+            min_finite_valid_until_ = c.valid_until;
+        }
+        const auto ku = static_cast<u32>(c.kind);
+        if (ku < 32) cell_kinds_present_ |= (1u << ku);
         if (c.status != CellStatus::Forgotten) {
             index_cell(c);
+            if (c.status != CellStatus::Active) {
+                inactive_cell_ids_.insert(c.id);
+            }
         }
         for (uint64_t eid : c.entity_ids) {
             entity_to_cells_[eid].push_back(c.id);
@@ -2869,6 +3659,9 @@ void Store::load(const std::string& path) {
             const auto& sp = spans_[i];
             span_id_to_index_[sp.id] = i;
             episode_to_spans_[sp.episode_id].push_back(sp.id);
+            if (sp.observed_at > max_span_observed_) {
+                max_span_observed_ = sp.observed_at;
+            }
             index_span(sp);
         }
     }

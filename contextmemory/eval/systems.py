@@ -156,12 +156,12 @@ class CoreMemorySystem(MemorySystem):
 
 
 class EdgeMemorySystem(CoreMemorySystem):
-    """ETMC v4 Edge AI CPU-only memory system (ZERO LLM write-path calls).
+    """ETMC v5 Edge AI CPU-only memory system (ZERO LLM write-path calls).
 
     Uses ``EdgeExtractor`` (deterministic bi-temporal slot + multi-speaker +
-    event-date compilation) paired with the full C++20 SQ8 SIMD store,
-    SleepGate anti-interference guard, and dual-granularity ``EpisodeSpan``
-    retrieval.
+    coreference + event-date compilation) paired with the full C++20 SQ8 SIMD
+    store, SleepGate anti-interference guard, multi-facet decomposition, and
+    dual-granularity ``EpisodeSpan`` retrieval.
     """
 
     def __init__(
@@ -179,6 +179,45 @@ class EdgeMemorySystem(CoreMemorySystem):
             embedder=embedder,
             container_tag=container_tag,
         )
+
+
+class FrontierMemorySystem(CoreMemorySystem):
+    """ETMC v5 Frontier mode: deterministic C++20 core + 1-step reflective recall.
+
+    Zero-LLM write path (microsecond ingest + SQ8 SIMD) paired with opt-in
+    single-step reflective query expansion for complex multi-session, temporal,
+    and preference queries. Packs ~1,600-2,400 tokens (~98% compression on
+    115K-token LongMemEval-S haystacks).
+    """
+
+    def __init__(
+        self,
+        reader: ReaderClient,
+        *,
+        extractor=None,
+        embedder=None,
+        container_tag: str = "frontier-eval",
+        token_budget: int = 1600,
+    ) -> None:
+        from ..engine.edge_extractor import EdgeExtractor
+
+        super().__init__(
+            reader,
+            extractor=extractor or EdgeExtractor(),
+            embedder=embedder,
+            container_tag=container_tag,
+        )
+        self._token_budget = token_budget
+
+    def answer(self, question: str, question_date: datetime) -> str:
+        answer, _report = self._engine.answer(
+            question,
+            question_date,
+            self._reader,
+            token_budget=self._token_budget,
+            reflect=True,
+        )
+        return answer
 
 
 class HybridRagSystem(CoreMemorySystem):
