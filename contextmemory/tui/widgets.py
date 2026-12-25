@@ -30,7 +30,7 @@ class ProfilePane(Static):
         table.add_column("Kind")
         table.add_column("Confidence")
         client = self.app.client  # type: ignore[attr-defined]
-        prof = client.profile(datetime.now())
+        prof = client.profile(datetime.now(UTC))
         for f in prof.static_facts[:8]:
             table.add_row(f.text, "static", f"{f.confidence:.2f}")
         return table
@@ -145,7 +145,7 @@ class ProfilePaneHQ(Static):
         table.add_column("Memory")
         app = self.app  # type: ignore[attr-defined]
         try:
-            prof = app.client.profile(datetime.now())
+            prof = app.client.profile(datetime.now(UTC))
         except Exception:
             table.add_row("-", "profile unavailable")
             return table

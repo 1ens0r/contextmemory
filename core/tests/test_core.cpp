@@ -9,12 +9,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
 #include "cmcore/store.hpp"
 
 namespace {
+
+std::string temp_file(const char* name) {
+    return (std::filesystem::temp_directory_path() / name).string();
+}
 
 int g_failures = 0;
 int g_checks = 0;
@@ -329,7 +334,7 @@ void test_profile() {
 
 void test_journal_roundtrip() {
     const Timestamp t0 = 1'700'000'000'000LL;
-    const std::string path = "/tmp/cmcore_test_journal.bin";
+    const std::string path = temp_file("cmcore_test_journal.bin");
 
     {
         Store s("journal");
@@ -559,7 +564,7 @@ void test_hardening_corrupt_load_keeps_state() {
     CHECK(s.cell_count() == 1);
 
     // Garbage file: load throws AND live state survives (transactional).
-    const std::string bad = "/tmp/cm_hardening_bad.cm.bin";
+    const std::string bad = temp_file("cm_hardening_bad.cm.bin");
     {
         FILE* f = std::fopen(bad.c_str(), "wb");
         const char junk[64] = {1, 2, 3};
@@ -577,7 +582,7 @@ void test_hardening_corrupt_load_keeps_state() {
     std::remove(bad.c_str());
 
     // Truncated journal (trailing bytes): also throws, state survives.
-    const std::string path = "/tmp/cm_hardening_trunc.cm.bin";
+    const std::string path = temp_file("cm_hardening_trunc.cm.bin");
     s.save(path);
     {
         FILE* f = std::fopen(path.c_str(), "ab");
@@ -749,7 +754,7 @@ void test_relative_time_and_forget_persistence() {
     CHECK(s.list_cells(10, false).empty());
     CHECK(s.list_cells(10, true).size() == 1);
 
-    const std::string path = "/tmp/cm_forget_persist.cm.bin";
+    const std::string path = temp_file("cm_forget_persist.cm.bin");
     s.save(path);
     Store s2("relforget");
     s2.load(path);
@@ -850,7 +855,7 @@ void test_stemming_and_dual_granularity_spans() {
 
     // Journal roundtrip preserves spans, and forget() hides matching spans.
     CHECK(s.forget(chi_id));
-    const std::string path = "/tmp/cm_sota_spans.cm.bin";
+    const std::string path = temp_file("cm_sota_spans.cm.bin");
     s.save(path);
     Store s2("sota");
     s2.load(path);
@@ -963,7 +968,7 @@ void test_sq8_quantization_accuracy_and_simd() {
 }
 
 void test_sq8_journal_and_incremental_append() {
-    const std::string path = "/tmp/cm_sq8_incremental.cm.bin";
+    const std::string path = temp_file("cm_sq8_incremental.cm.bin");
     std::remove(path.c_str());
     Store s("inc");
     const Timestamp t0 = 1'700'000'000'000LL;

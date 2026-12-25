@@ -10,7 +10,7 @@ Provides drop-in helpers for:
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -116,8 +116,8 @@ def handle_tool_call(
             return f"stored memory [{cid}] ({subject}/{predicate})"
         rep = client.session(
             Session(
-                session_id=f"tool-{int(datetime.now().timestamp() * 1000)}",
-                timestamp=datetime.now(),
+                session_id=f"tool-{int(datetime.now(UTC).timestamp() * 1000)}",
+                timestamp=datetime.now(UTC),
                 turns=[Turn(role="user", content=content)],
             )
         )
