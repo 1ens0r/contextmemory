@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -28,11 +29,65 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 
-OLLAMA_URL = "http://localhost:11434"
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 11435
+DEFAULT_NUM_CTX = int(os.environ.get("OLLAMA_PROXY_NUM_CTX", "12288"))
 REASONING_EXTRA = 2048  # headroom so content isn't truncated by a long trace
 DUMP_DIR = os.environ.get("SM_PROXY_DUMP_DIR", "")  # opt-in request/response dump
+
+_THINK_BLOCK = re.compile(
+    r"<think>.*?</think>|<think>.*$|</think>|"
+    r"<thought>.*?</thought>|<thought>.*$|</thought>",
+    re.DOTALL,
+)
+
+
+def _strip_thinking(text: str) -> str:
+    return _THINK_BLOCK.sub("", text).strip()
+
+
+def _normalize_native_messages(messages: list[dict]) -> list[dict]:
+    """Normalize OpenAI-format messages for Ollama's native ``/api/chat``."""
+    out: list[dict] = []
+    for raw_msg in messages:
+        msg = dict(raw_msg)
+        content = msg.get("content")
+        if content is None:
+            msg["content"] = ""
+        elif isinstance(content, list):
+            parts: list[str] = []
+            for p in content:
+                if isinstance(p, dict):
+                    if p.get("type") == "text":
+                        parts.append(str(p.get("text", "")))
+                    elif "text" in p:
+                        parts.append(str(p["text"]))
+                    else:
+                        parts.append(str(p))
+                else:
+                    parts.append(str(p))
+            msg["content"] = "".join(parts)
+        tool_calls = msg.get("tool_calls")
+        if tool_calls:
+            fixed_tcs: list[dict] = []
+            for raw_tc in tool_calls:
+                tc = dict(raw_tc)
+                fn = dict(tc.get("function") or {})
+                args = fn.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        parsed = json.loads(args)
+                        fn["arguments"] = parsed if isinstance(parsed, dict) else {}
+                    except ValueError:
+                        fn["arguments"] = {}
+                elif args is None:
+                    fn["arguments"] = {}
+                tc["function"] = fn
+                fixed_tcs.append(tc)
+            msg["tool_calls"] = fixed_tcs
+        out.append(msg)
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -41,9 +96,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/v1/models"):
+            model_ids: list[str] = []
+            try:
+                url = f"{OLLAMA_URL}/api/tags"
+                with urllib.request.urlopen(url, timeout=3) as resp:
+                    tags = json.loads(resp.read())
+                for m in tags.get("models") or []:
+                    mid = m.get("name") or m.get("model")
+                    if mid:
+                        model_ids.append(str(mid))
+            except Exception:  # noqa: BLE001
+                model_ids = []
+            if not model_ids:
+                model_ids = ["gemma4:e2b", "qwen3:4b"]
             return self._json(200, {
                 "object": "list",
-                "data": [{"id": "qwen3:4b", "object": "model", "owned_by": "ollama"}],
+                "data": [
+                    {"id": mid, "object": "model", "owned_by": "ollama"}
+                    for mid in model_ids
+                ],
             })
         self.send_response(404)
         self.end_headers()
@@ -70,12 +141,12 @@ class Handler(BaseHTTPRequestHandler):
 
         payload = dict(body)
         payload["stream"] = False  # force non-streaming upstream
-        # Qwen3-family models burn their whole budget on a hidden reasoning
-        # trace through the OpenAI-compatible layer, and the compat layer
-        # IGNORES `think: false` when `tools` are present (verified). The
-        # native /api/chat endpoint honors think:false together with tools,
-        # so qwen3-family requests are translated to the native protocol.
-        if str(payload.get("model", "")).startswith("qwen3"):
+        # Qwen3/Gemma4-family models burn their whole budget on a hidden
+        # reasoning trace through the OpenAI-compatible layer, and the compat
+        # layer IGNORES `think: false` when `tools` are present (verified).
+        # The native /api/chat endpoint honors think:false together with tools,
+        # so these requests are translated to the native protocol.
+        if str(payload.get("model", "")).lower().startswith(("qwen3", "gemma4")):
             return self._native_chat(payload, want_stream, t_msg=first_msg)
 
         # For streaming clients, open the SSE stream immediately (role chunk
@@ -155,7 +226,7 @@ class Handler(BaseHTTPRequestHandler):
         model = payload.get("model", "qwen3:4b")
         native = {
             "model": model,
-            "messages": payload.get("messages", []),
+            "messages": _normalize_native_messages(payload.get("messages", [])),
             "stream": False,
             "think": False,
             "keep_alive": "10m",
@@ -171,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
             options["temperature"] = payload["temperature"]
         if payload.get("max_tokens"):
             options["num_predict"] = payload["max_tokens"]
-        options["num_ctx"] = payload.get("num_ctx", 8192)
+        options["num_ctx"] = payload.get("num_ctx", DEFAULT_NUM_CTX)
         if options:
             native["options"] = options
         if (payload.get("response_format") or {}).get("type") == "json_object":
@@ -203,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
               flush=True)
 
         message = data.get("message", {}) or {}
-        content = message.get("content") or ""
+        content = _strip_thinking(message.get("content") or "")
         reasoning = message.get("thinking") or ""
         tool_calls = message.get("tool_calls") or []
         # Native tool_call arguments are a JSON object; the OpenAI wire

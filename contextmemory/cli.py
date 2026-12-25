@@ -74,6 +74,8 @@ _SYSTEMS: dict[str, Callable[[OpenAICompatClient], MemorySystem]] = {
 
 def _supermemory_system(reader) -> MemorySystem:
     """Third-party contender for dims/bench (fail closed with instructions)."""
+    import uuid
+
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]
                            / "benchmarks"))
     try:
@@ -83,7 +85,9 @@ def _supermemory_system(reader) -> MemorySystem:
             "supermemory adapter missing (benchmarks/adapters/). "
             f"{exc}") from exc
     try:
-        return SupermemorySystem(reader, container_tag="sm-eval")
+        return SupermemorySystem(
+            reader, container_tag=f"sm-eval-{uuid.uuid4().hex[:8]}"
+        )
     except SkipError as exc:
         raise SystemExit(f"supermemory skipped (fail closed): {exc}") from exc
 

@@ -27,8 +27,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -305,6 +307,110 @@ def make_reader(
     return r
 
 
+class OpencodeJudgeClient:
+    """LLM judge backed by ``opencode run`` (e.g. ``opencode-go/deepseek-v4.1-flash#max``)."""
+
+    _PREFIX = (
+        "You are an automated benchmark judge. Do NOT invoke any tools, "
+        "shell commands, or file reads. Evaluate ONLY the text below and "
+        "answer strictly as instructed (yes or no only).\n\n"
+    )
+
+    def __init__(self, model: str, *, timeout: float = 180.0) -> None:
+        self._model = model
+        self._timeout = timeout
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.0,
+    ) -> str:
+        user_text = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                user_text = m.get("content", "")
+                break
+        if not user_text and messages:
+            user_text = messages[-1].get("content", "")
+        prompt = self._PREFIX + user_text
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    [
+                        "opencode", "run",
+                        "--model", self._model,
+                        "--agent", "plan",
+                        "--archived",
+                        "--format", "json",
+                        prompt,
+                    ],
+                    cwd="/tmp",
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                    check=True,
+                )
+                chunks: list[str] = []
+                for line in proc.stdout.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except ValueError:
+                        continue
+                    if ev.get("type") == "text":
+                        part = ev.get("part") or {}
+                        text = part.get("text")
+                        if isinstance(text, str):
+                            chunks.append(text)
+                out = "".join(chunks).strip()
+                if out:
+                    return out
+                last_err = RuntimeError(
+                    f"opencode judge returned empty text (attempt {attempt + 1})"
+                )
+                if proc.stderr.strip():
+                    print(
+                        f"  [opencode-judge] stderr: {proc.stderr.strip()[:300]}",
+                        flush=True,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+                stderr = getattr(exc, "stderr", "") or ""
+                if isinstance(stderr, bytes):
+                    stderr = stderr.decode(errors="replace")
+                print(
+                    f"  [opencode-judge] attempt {attempt + 1} failed: {exc}"
+                    + (f" | stderr={stderr.strip()[:300]}" if stderr.strip() else ""),
+                    flush=True,
+                )
+        raise RuntimeError(
+            f"opencode judge failed for model={self._model!r}: {last_err}"
+        ) from last_err
+
+    def close(self) -> None:
+        pass
+
+
+def make_judge(
+    jmodel: str | None,
+    jbase: str,
+    rmodel: str,
+    rbase: str,
+    reader,
+):
+    """Build a judge client (Ollama or ``opencode:<provider/model[#variant]>``)."""
+    if not jmodel:
+        return reader
+    if jmodel.startswith("opencode:"):
+        return OpencodeJudgeClient(jmodel.removeprefix("opencode:"))
+    if jmodel != rmodel or jbase != rbase:
+        return make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
+    return reader
+
+
 def make_extractor(extract_model: str) -> OllamaChatClient:
     """Write-path client (extraction) — may differ from the reader model.
 
@@ -436,13 +542,14 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
     _preflight(reader, model=rmodel, base_url=rbase)
     jmodel = getattr(args, "judge_model", None)
     judge_client = (
-        make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
-        if (args.judge and jmodel and (jmodel != rmodel or jbase != rbase))
+        make_judge(jmodel, jbase, rmodel, rbase, reader)
+        if args.judge
         else reader
     )
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     out = RESULTS / f"longmemeval_{ts}.json"
     emodel = getattr(args, "embed_model", None) or ""
+    sm_instances: list = []
 
     def factory(name: str):
         if name == "contextmemory":
@@ -457,13 +564,18 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
                 embedder=auto_embedder(rbase, model=emodel),
                 container_tag="eval-edge")
         if name == "supermemory":
-            return make_third_party(name, reader, "sm-eval-official")
+            sys_obj = make_third_party(
+                name, reader, f"sm-eval-{ts}-{uuid.uuid4().hex[:8]}"
+            )
+            sm_instances.append(sys_obj)
+            return sys_obj
         return resolve_baseline(
             name, reader, chars=False, embed_model=emodel, base_url=rbase
         )
 
     report: dict = {}
     for name in args.systems:
+        sm_instances.clear()
         sys_ckpt = RESULTS / f"longmemeval_{ts}_{name}.jsonl"
         results = replay(subset, lambda n=name: factory(n), progress=False)
         # Checkpoint raw replay evidence BEFORE scoring so a later crash
@@ -483,8 +595,16 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
             "answer_s": round(sum(r.timing.answer_s for r in results), 1),
             "ingest_s": round(sum(r.timing.ingest_s for r in results), 1),
         }
+        if name == "supermemory":
+            entry["ingest_failed"] = sum(
+                getattr(s, "ingest_failed", 0) for s in sm_instances
+            )
+            entry["ingest_timeouts"] = sum(
+                getattr(s, "ingest_timeouts", 0) for s in sm_instances
+            )
         if args.judge:
             judged, labeled = judge_results(results, judge_client)
+            entry["judged_n"] = sum(1 for r in labeled if r.judged is not None)
             entry["judge_overall"] = round(judged.overall, 4)
             entry["judge_per_type"] = {
                 k: round(v, 4) for k, v in judged.per_type.items()}
@@ -523,7 +643,7 @@ def cmd_locomo(args: argparse.Namespace) -> int:
     _preflight(reader, model=rmodel, base_url=rbase)
     jmodel = getattr(args, "judge_model", None)
     judge_client = (
-        make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
+        make_judge(jmodel, jbase, rmodel, rbase, reader)
         if jmodel
         else None
     )

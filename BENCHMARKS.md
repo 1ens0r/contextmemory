@@ -8,7 +8,22 @@ Edge architecture writeup: [`docs/architecture/edge-ai-cpu-sota.md`](docs/archit
 · Prior runs: [`2026-12-23-etmc-v3-sota.md`](reports/runs/2026-12-23-etmc-v3-sota.md)
 · [`2026-12-22-flagship-overhaul.md`](reports/runs/2026-12-22-flagship-overhaul.md)
 
-## Headline (Edge CPU-Only — Same Rig, Strict `qwen2.5:7b` Judge)
+## Head-to-Head on `gemma4:e2b` (2026-12-25, CPU-Only, Judge: `opencode-go/deepseek-v4.1-flash#max`)
+
+Both systems ran on the same rig with **`gemma4:e2b`** (`think=False`, Ollama `v0.40.25`), isolated containers per scenario/instance, and **0 timeouts / 0 failed docs** on Supermemory (`v0.0.8`, SDK `3.62.0`). Full report: [`reports/runs/2026-12-25-gemma4-e2b-vs-supermemory.md`](reports/runs/2026-12-25-gemma4-e2b-vs-supermemory.md). Artifact: [`benchmarks/results/longmemeval_20261225-174400.json`](benchmarks/results/longmemeval_20261225-174400.json).
+
+| Suite / Metric | **`contextmemory-edge` (`gemma4:e2b`)** | `supermemory` (`gemma4:e2b`, self-host) | Margin |
+|---|---|---|---|
+| **LongMemEval** (n=12, **`deepseek-v4.1-flash#max`** judge) | **0.5833 (7/12)** | 0.4167 (5/12) | **+16.7 pts (1.40×)** |
+| **LongMemEval** (n=12, Det Exact) | **0.4167 (5/12)** | 0.0833 (1/12) | **+33.3 pts (5.00×)** |
+| **LongMemEval Ingest (19 sessions)** | **26.6 s** | 1,645.2 s (27.4 min) | **61.8× faster** |
+| **LongMemEval Answer (12 Q)** | 47.7 s (**3.98 s/Q**) | 44.1 s *(3 instant abstentions; 4.88 s/Q on 9 real answers)* | **1.23× faster** / real Q |
+| **`dims` Overall** (13 probes) | **1.000 (13/13)** | 0.615 (8/13) | **+38.5 pts** |
+| `dims` `evolution` / `forgetting` / `write-precision` | **5/5 · 3/3 · 5/5** | 3/5 · 0/3 · 5/5 | — |
+
+*Note: Judge scores above use `opencode-go/deepseek-v4.1-flash#max` (distinct from the `qwen2.5:7b`-judged rows below). On LME, `supermemory` won `single-session-preference` (`2/2` vs `0/2`) while `contextmemory-edge` led `knowledge-update` (`1/2` vs `0/2`), `single-session-user` (`2/2` vs `1/2`), and `temporal-reasoning` (`2/2` vs `0/2`); both tied `single-session-assistant` (`2/2`) and `multi-session` (`0/2`). 3/19 Supermemory LME sessions finalized with `0 memories`.*
+
+## Headline (Edge CPU-Only — 2026-12-23, Strict `qwen2.5:7b` Judge)
 
 | Suite | **`contextmemory-edge` (ETMC v4, `qwen2.5:1.5b`)** | **`contextmemory-edge` (ETMC v4, `gemma4:e2b`)** | `contextmemory` (ETMC v3, 7B extract) | `hybrid-rag` (1.5B / `gemma4:e2b`) | Supermemory (self-host) | `full-history` |
 |---|---|---|---|---|---|---|
@@ -109,3 +124,4 @@ uv run python benchmarks/run_official.py locomo --convos 0 \
 | 2026-12-22 | flagship overhaul (ETMC v2) | LME 1.5B 0.583 / 7B 0.167 · dims 13/13 · 10K-cell p50 1.75 ms |
 | 2026-12-23 | ETMC v3 | LME 7B 0.583 (+25 pts vs RAG, 7× SM) · dims 13/13 · 50K-cell p50 20.38 ms |
 | **2026-12-23** | **ETMC v4 Edge CPU-Only** | **LME 7B 0.667 (`qwen2.5:1.5b`, 27.9s) / 0.583 (`gemma4:e2b`, 52.8s ans) · LoCoMo `0.236` (`adv 0.489`, 16s ingest) · dims 13/13 · SQ8 3.82× RAM · 50K-cell p50 11.29 ms · WAL 0.011 ms** |
+| **2026-12-25** | **`gemma4:e2b` vs Supermemory (`deepseek-v4.1-flash#max` judge)** | **LME `0.5833` (7/12, 26.6s ing) vs SM `0.4167` (5/12, 1645.2s ing, 0 timeouts) · Det `0.417` vs `0.083` · `dims` `13/13` vs `8/13`** |
