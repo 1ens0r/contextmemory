@@ -21,6 +21,9 @@
 #include <unordered_set>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -307,20 +310,20 @@ std::pair<float, float> query_coverage_and_bigrams(
         const auto& a = q_stems[i];
         const auto& b = q_stems[i + 1];
         if (!dset.count(a) || !dset.count(b)) continue;
-        bool near = false;
+        bool is_near = false;
         for (size_t j = 0; j < dstems.size(); ++j) {
             if (dstems[j] == a) {
                 const size_t hi = std::min(dstems.size(), j + 4);
                 for (size_t k = (j > 2 ? j - 2 : 0); k < hi; ++k) {
                     if (k != j && dstems[k] == b) {
-                        near = true;
+                        is_near = true;
                         break;
                     }
                 }
-                if (near) break;
+                if (is_near) break;
             }
         }
-        if (near) ++bi_hits;
+        if (is_near) ++bi_hits;
     }
     return {cov, static_cast<float>(bi_hits) / static_cast<float>(n_bi)};
 }

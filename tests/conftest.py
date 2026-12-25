@@ -14,6 +14,8 @@ def _isolate_user_dirs(tmp_path, monkeypatch):
     ~/.local/share/contextmemory. Point both dirs at tmp per test.
     """
     (tmp_path / "config").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     # Windows/macOS branches read other vars; belt and suspenders.
