@@ -152,6 +152,8 @@ class _CachingEmbedder:
 
 
 def make_embedder(base_url: str, model: str = ""):
+    if (model or "").strip().lower() == "none":
+        return None
     emb = auto_embedder(base_url, model=model)
     return _CachingEmbedder(emb) if emb is not None else None
 
@@ -271,6 +273,7 @@ def beam_judge_score(
         .replace("<question>", question)
         .replace("<llm_response>", response[:2000])
     )
+    raw = ""
     try:
         raw = reader.complete(
             [{"role": "user", "content": prompt}],
@@ -278,12 +281,16 @@ def beam_judge_score(
             max_tokens=256,
             json_mode=True,
         )
-        data = json.loads(raw)
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+        m_obj = re.search(r"\{[\s\S]*\}", cleaned)
+        data = json.loads(m_obj.group(0) if m_obj else cleaned)
         score = float(data.get("score", 0.0))
     except Exception:
         score = 0.0
         try:
-            m = re.search(r"([01](?:\.0|\.5)?)", raw)
+            m = re.search(r'"score"\s*:\s*([01](?:\.[05])?)', raw) or re.search(
+                r"\b(1\.0|0\.5|0\.0|1|0)\b", raw
+            )
             score = float(m.group(1)) if m else 0.0
         except Exception:
             score = 0.0
@@ -443,6 +450,103 @@ class OpencodeChatClient:
 OpencodeJudgeClient = OpencodeChatClient
 
 
+class AgyChatClient:
+    """Frontier LLM client backed by Google Antigravity CLI (``agy -p``)."""
+
+    _DEFAULT_PREFIX = (
+        "You are an automated benchmark assistant. Do NOT invoke any tools, "
+        "shell commands, or file reads. Respond strictly based on the text "
+        "below.\n\n"
+    )
+    _JUDGE_PREFIX = (
+        "You are an automated benchmark judge. Do NOT invoke any tools, "
+        "shell commands, or file reads. Evaluate ONLY the text below and "
+        "answer strictly as instructed.\n\n"
+    )
+
+    def __init__(
+        self, model: str, *, timeout: float = 180.0, judge_mode: bool = False
+    ) -> None:
+        self._model = model
+        self._timeout = timeout
+        self._prefix = self._JUDGE_PREFIX if judge_mode else self._DEFAULT_PREFIX
+
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+        json_mode: bool = False,
+    ) -> str:
+        user_text = ""
+        for m in reversed(messages):
+            if m.get("role") == "user":
+                user_text = m.get("content", "")
+                break
+        if not user_text and messages:
+            user_text = messages[-1].get("content", "")
+        prompt = self._prefix + user_text
+        last_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                cmd = [
+                    "agy",
+                    "--disable-slash-commands",
+                    "--output-format",
+                    "json",
+                ]
+                if self._model:
+                    cmd.extend(["--model", self._model])
+                cmd.append(f"-p={prompt}")
+                proc = subprocess.run(
+                    cmd,
+                    cwd="/tmp",
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                    check=True,
+                )
+                # agy may emit a warning line before the JSON object.
+                payload = None
+                for line in reversed(proc.stdout.splitlines()):
+                    s = line.strip()
+                    if s.startswith("{") and s.endswith("}"):
+                        try:
+                            payload = json.loads(s)
+                            break
+                        except ValueError:
+                            continue
+                if payload is None:
+                    last_err = RuntimeError(
+                        f"agy returned non-JSON stdout: {proc.stdout[:200]!r}"
+                    )
+                elif payload.get("status") != "SUCCESS":
+                    last_err = RuntimeError(
+                        f"agy status={payload.get('status')!r}: "
+                        f"{payload.get('error') or ''}"
+                    )
+                else:
+                    out = str(payload.get("response") or "").strip()
+                    if out:
+                        return out
+                    last_err = RuntimeError(
+                        f"agy returned empty response (attempt {attempt + 1})"
+                    )
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+            time.sleep(2.0 * (attempt + 1))
+        raise RuntimeError(
+            f"agy client failed for model={self._model!r}: {last_err}"
+        ) from last_err
+
+    def close(self) -> None:
+        pass
+
+
+def _is_hosted_cli_model(model: str) -> bool:
+    return model.startswith(("opencode:", "agy:"))
+
+
 def make_reader(
     num_ctx: int = 2048,
     model: str | None = None,
@@ -453,6 +557,8 @@ def make_reader(
     m = model or MODEL
     if m.startswith("opencode:"):
         return OpencodeChatClient(m.removeprefix("opencode:"), judge_mode=False)
+    if m.startswith("agy:"):
+        return AgyChatClient(m.removeprefix("agy:"), judge_mode=False)
     ml = m.lower()
     max_toks = (
         1024
@@ -478,11 +584,13 @@ def make_judge(
     rbase: str,
     reader,
 ):
-    """Build a judge client (Ollama or ``opencode:<provider/model[#variant]>``)."""
+    """Build a judge client (Ollama, ``opencode:<model>``, or ``agy:<model>``)."""
     if not jmodel:
         return reader
     if jmodel.startswith("opencode:"):
         return OpencodeChatClient(jmodel.removeprefix("opencode:"), judge_mode=True)
+    if jmodel.startswith("agy:"):
+        return AgyChatClient(jmodel.removeprefix("agy:"), judge_mode=True)
     if jmodel != rmodel or jbase != rbase:
         return make_reader(num_ctx=4096, model=jmodel, base_url=jbase, think=False)
     return reader
@@ -533,7 +641,7 @@ def cmd_beam(args: argparse.Namespace) -> int:
     jmodel = getattr(args, "judge_model", None)
     jbase = getattr(args, "judge_base_url", None) or BASE_URL
     ebase = getattr(args, "embed_base_url", None) or (
-        BASE_URL if rmodel.startswith("opencode:") else rbase
+        BASE_URL if _is_hosted_cli_model(rmodel) else rbase
     )
     emodel = getattr(args, "embed_model", None) or ""
     embedder = make_embedder(ebase, model=emodel)
@@ -685,7 +793,7 @@ def cmd_longmemeval(args: argparse.Namespace) -> int:
     rbase = getattr(args, "reader_base_url", None) or BASE_URL
     jbase = getattr(args, "judge_base_url", None) or BASE_URL
     ebase = getattr(args, "embed_base_url", None) or (
-        BASE_URL if rmodel.startswith("opencode:") else rbase
+        BASE_URL if _is_hosted_cli_model(rmodel) else rbase
     )
     use_think = bool(getattr(args, "think", False))
     reader = make_reader(num_ctx=8192, model=rmodel, base_url=rbase, think=use_think)
@@ -861,7 +969,7 @@ def cmd_locomo(args: argparse.Namespace) -> int:
     rbase = getattr(args, "reader_base_url", None) or BASE_URL
     jbase = getattr(args, "judge_base_url", None) or BASE_URL
     ebase = getattr(args, "embed_base_url", None) or (
-        BASE_URL if rmodel.startswith("opencode:") else rbase
+        BASE_URL if _is_hosted_cli_model(rmodel) else rbase
     )
     use_think = bool(getattr(args, "think", False))
     # num_ctx 12K so the full-history baseline sees the whole ~9K-token convo.
