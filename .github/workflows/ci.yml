@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Configure & build (Release)
@@ -48,13 +48,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python: ["3.11", "3.12", "3.13"]
-        exclude:
-          - os: macos-latest
-            python: "3.11"
-          - os: macos-latest
-            python: "3.13"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -71,9 +66,28 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: uv build --sdist --out-dir /tmp/sdist-check && rm -rf /tmp/sdist-check
 
+  macos:
+    name: macOS (C++20 Core + Python 3.12)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure & build C++ core (Release)
+        run: |
+          cmake -S core -B build/core -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/core --config Release -j
+      - name: Run C++ core tests
+        run: ctest --test-dir build/core -C Release --output-on-failure
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Sync dependencies (incl. C++ extension)
+        run: uv sync --extra dev
+      - name: Run pytest
+        run: uv run pytest
+
   wheels:
     name: Prebuilt Wheels (${{ matrix.os }})
-    needs: [cpp-core, cpp-sanitizers, python]
+    needs: [cpp-core, cpp-sanitizers, python, macos]
     runs-on: ${{ matrix.os }}
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
@@ -93,7 +107,7 @@ jobs:
 
   sdist:
     name: Source Distribution
-    needs: [cpp-core, cpp-sanitizers, python]
+    needs: [cpp-core, cpp-sanitizers, python, macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
