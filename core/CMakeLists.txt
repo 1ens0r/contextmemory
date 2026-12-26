@@ -20,6 +20,7 @@ target_include_directories(cmcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # cl.exe (error D8021). Each toolchain gets its own dialect.
 if(MSVC)
   target_compile_options(cmcore PRIVATE /W4 /permissive- /utf-8 /EHsc)
+  target_compile_definitions(cmcore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
   target_compile_options(cmcore PRIVATE -Wall -Wextra -Wpedantic)
   # Note: Do NOT pass unconditional -mavx2 -mfma here — binaries built on an
