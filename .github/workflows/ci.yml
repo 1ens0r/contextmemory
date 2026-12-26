@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   cpp-core:
@@ -45,6 +50,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.11", "3.12", "3.13"]
+        exclude:
+          - os: macos-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.13"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -57,11 +67,15 @@ jobs:
       - name: Lint with ruff
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: uv run ruff check contextmemory tests
+      - name: Check sdist build
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: uv build --sdist --out-dir /tmp/sdist-check && rm -rf /tmp/sdist-check
 
   wheels:
     name: Prebuilt Wheels (${{ matrix.os }})
+    needs: [cpp-core, cpp-sanitizers, python]
     runs-on: ${{ matrix.os }}
-    if: github.event_name == 'push' || startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -70,9 +84,66 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v2.22
         env:
-          CIBW_SKIP: "cp38-* cp39-* cp310-* *-win32 *-manylinux_i686 pp*"
+          CIBW_SKIP: "cp38-* cp39-* cp310-* *-win32 *_i686 pp*"
           CIBW_TEST_COMMAND: "python -c \"from contextmemory import MemoryClient; c = MemoryClient('ci', journal_path=None); c.add('ok', subject='u', predicate='s', object='ok'); assert c.recall('ok').hits\""
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
           path: wheelhouse/*.whl
+
+  sdist:
+    name: Source Distribution
+    needs: [cpp-core, cpp-sanitizers, python]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist
+        run: uv build --sdist --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  release:
+    name: Publish GitHub Release
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          version = os.environ["GITHUB_REF_NAME"].lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, text, re.MULTILINE | re.DOTALL)
+          notes = m.group(1).strip() if m else ""
+          pathlib.Path("/tmp/release-notes.md").write_text(notes, encoding="utf-8")
+          PY
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -s /tmp/release-notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              --verify-tag \
+              --title "ContextMemory $GITHUB_REF_NAME" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" release-assets/* \
+              --verify-tag \
+              --title "ContextMemory $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
