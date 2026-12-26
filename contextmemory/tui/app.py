@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from rich.text import Text
 from textual.app import App, ComposeResult
@@ -912,7 +912,7 @@ class MemoryBrainApp(App):
     def refresh_timeline(self) -> list:
         try:
             hits = self.client.recall(
-                "what changed over time", question_date=datetime.now(),
+                "what changed over time", question_date=datetime.now(UTC),
                 top_k=16,
             ).hits
         except Exception:
@@ -958,7 +958,7 @@ class MemoryBrainApp(App):
             return
         session = Session(
             session_id="live",
-            timestamp=datetime.now(),
+            timestamp=datetime.now(UTC),
             turns=[Turn(role="user", content=content)],
         )
         try:
@@ -1057,7 +1057,7 @@ class MemoryBrainApp(App):
         reader = self.ollama.reader(self.live_model or "")
         try:
             answer, report = self.client.ask(
-                question, reader, question_date=datetime.now()
+                question, reader, question_date=datetime.now(UTC)
             )
         except Exception as exc:  # noqa: BLE001 - surface, don't crash the UI
             self._log(f"live model error: {exc}")
@@ -1068,7 +1068,7 @@ class MemoryBrainApp(App):
         start = time.monotonic()
         try:
             report = self.client.recall(
-                question, question_date=datetime.now(), token_budget=512,
+                question, question_date=datetime.now(UTC), token_budget=512,
                 top_k=8,
             )
         except Exception as exc:  # noqa: BLE001
@@ -1116,7 +1116,7 @@ class MemoryBrainApp(App):
         # recall here when called without a report (live-model fallback).
         if report is None:
             report = self.client.recall(
-                question, question_date=datetime.now(), token_budget=512,
+                question, question_date=datetime.now(UTC), token_budget=512,
                 top_k=8,
             )
         if not report.plan.predicate_hint or not report.sufficient:
@@ -1134,7 +1134,7 @@ class MemoryBrainApp(App):
         # head-to-head runs. See benchmarks/ for real measured comparisons.
         cm_tokens = report.tokens
         cm_ms = report.search_ms + report.pack_ms
-        profile = self.client.profile(datetime.now())
+        profile = self.client.profile(datetime.now(UTC))
         total_tokens = sum(len(f.text) // 4 + 1 for f in profile.static_facts)
         total_tokens = max(total_tokens, cm_tokens + 10)
         self.bench_rows = [

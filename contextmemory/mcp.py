@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from .api import MemoryClient
@@ -162,7 +162,7 @@ class MCPServer:
         client = self._client(str(args.get("container", "")))
         session = Session(
             session_id="mcp",
-            timestamp=datetime.now(),
+            timestamp=datetime.now(UTC),
             turns=[Turn(role="user", content=content)],
         )
         rep = client.session(session)

@@ -23,7 +23,7 @@ import contextlib
 import json
 import sys
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -357,7 +357,7 @@ def _cmd_ingest(args: argparse.Namespace) -> int:
         print("no valid turns provided (want --turn role:content)",
               file=sys.stderr)
         return 2
-    session = Session(session_id=args.session_id, timestamp=datetime.now(),
+    session = Session(session_id=args.session_id, timestamp=datetime.now(UTC),
                       turns=turns)
     rep = client.session(session)
     print(f"cells:   {rep.cells} (new {rep.new_cells}, dup {rep.dup_cells})")

@@ -3151,9 +3151,10 @@ EvidencePack Store::pack(const std::vector<SearchResult>& ranked,
 
 ProfileResult Store::profile(Timestamp at_time, uint32_t top_k) const {
     std::lock_guard<std::recursive_mutex> lock(mu_);
+    const Timestamp at = at_time ? at_time : now_ms();
     ProfileResult out;
     for (const auto& c : cells_) {
-        if (c.container != container_ || !c.active_at(at_time)) continue;
+        if (c.container != container_ || !c.active_at(at)) continue;
         SearchResult r;
         r.cell_id = c.id;
         r.text = c.text;

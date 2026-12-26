@@ -26,7 +26,7 @@ import re
 import socket
 import threading
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from typing import Any
@@ -567,7 +567,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 session = Session(
                     session_id=f"web_{int(time.time()*1000)}",
-                    timestamp=datetime.now(),
+                    timestamp=datetime.now(UTC),
                     turns=[Turn(role="user", content=content)],
                 )
                 rep = client.session(session)

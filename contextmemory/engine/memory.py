@@ -108,7 +108,7 @@ def _asof(question_date: datetime | None) -> int:
     for calendar delta formatting in :func:`format_evidence`.
     """
     if question_date is None:
-        return to_ms(datetime.now())
+        return 0  # C++ Store::compile / profile use now_ms() directly (zero clock skew)
     eod = question_date.replace(hour=23, minute=59, second=59, microsecond=999000)
     return to_ms(eod)
 
