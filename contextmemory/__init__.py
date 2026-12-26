@@ -12,4 +12,4 @@ __all__ = [
     "auto_embedder",
     "from_reader_client",
 ]
-__version__ = "0.5.0"
+__version__ = "0.5.1"

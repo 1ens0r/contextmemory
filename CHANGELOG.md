@@ -5,10 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-26
+
 ### Added
 - `AgyChatClient` (`agy:<model>`), fenced-JSON parsing in `beam_judge_score()`, and `--embed-model none` in `benchmarks/run_official.py`.
+- Supermemory SDK v5 benchmark adapter and unit tests (`tests/test_supermemory_v5.py` / `benchmarks/run_official.py`).
 - Full **500/500 LongMemEval-S** zero-LLM / zero-embedding evaluation (`0.8280` overall, `1.000` abstention, `+14.29 pts` over paired `hybrid-rag`), **Frontier BEAM-100K** (`0.6725` vs `0.4275` `recency-8k`), **Frontier LoCoMo** (`0.7791` vs `0.7485` `hybrid-rag`), and blind Gemini Helium re-judging of saved Edge LoCoMo convo 0 runs (`0.5528` ETMC v5 vs `0.3719` v4 vs `0.1709` self-hosted Supermemory).
 - Open-source release files: `LICENSE` (Apache-2.0), `CONTRIBUTING.md`, `CHANGELOG.md`, `SECURITY.md`, GitHub issue/PR templates, and enriched PyPI metadata.
+
+### Fixed
+- CI reliability: eliminated macOS arm64 runner starvation via workflow concurrency cancellation, reduced per-push macOS matrix concurrency, gated wheel and sdist builds on release tags / manual dispatch with `needs:`, and automated GitHub Release publishing (including macOS arm64 wheels and sdist).
+- Excluded untracked `launch-video/*` and `launch-video-v2/*` directories from `sdist` builds in `pyproject.toml`.
 
 ## [0.5.0] - 2026-12-25 (ETMC v5: Frontier & Edge SOTA)
 

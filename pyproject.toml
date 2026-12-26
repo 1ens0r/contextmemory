@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "contextmemory"
-version = "0.5.0"
+version = "0.5.1"
 description = "SOTA local-first AI agent memory: zero-dependency C++20 bi-temporal engine (82.8% LongMemEval-S 0-LLM, 2.5ms @ 100K entries, MCP + Python + HTTP)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -71,6 +71,8 @@ exclude = [
     "benchmarks/results/*",
     "web/*",
     "reports/*",
+    "launch-video/*",
+    "launch-video-v2/*",
     "build/*",
     "dist/*",
 ]
