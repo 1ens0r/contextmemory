@@ -6,7 +6,7 @@ replay runner, SAME reader model, and SAME judge. No home advantage.
 
 Adapters fail CLOSED: missing package, key, or backend produces a
 ``SkipError`` with the exact fix, never silent zeros. A skipped contender
-is reported as skipped — not as a score.
+is reported as skipped - not as a score.
 """
 
 from __future__ import annotations

@@ -25,7 +25,7 @@ def cm():
 
 
 def test_parse_args_defaults(cm) -> None:
-    # Defaults are FULL official sets — no small/synthetic version
+    # Defaults are FULL official sets - no small/synthetic version
     # unless --fast is passed explicitly.
     args = cm.parse_args(["--model", "qwen3:4b"])
     assert args.model == "qwen3:4b"

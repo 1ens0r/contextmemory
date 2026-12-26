@@ -703,7 +703,7 @@ def _cmd_chat(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="ContextMemory — memory infrastructure for AI systems.",
+        description="ContextMemory - memory infrastructure for AI systems.",
         prog="contextmemory",
     )
     # No subcommand → the TUI, which is the product surface.

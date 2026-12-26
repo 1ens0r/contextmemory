@@ -271,7 +271,7 @@ def build_graph_response(space_id: str = "brain") -> dict[str, Any]:
             "space_id": space_id,
             "cell_id": 0,
             "text": (
-                "ContextMemory Neural Core Online — Awaiting long-term memory inputs."
+                "ContextMemory Neural Core Online - Awaiting long-term memory inputs."
             ),
             "subject": "System",
             "predicate": "status",

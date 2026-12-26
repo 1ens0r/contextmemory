@@ -1,4 +1,4 @@
-"""ContextMemory TUI — the product shell.
+"""ContextMemory TUI - the product shell.
 
 Journey: Welcome → What are you building? → Connect your AI → MEMORY ONLINE →
 dashboard. First run walks the onboarding; returning runs jump straight to the
@@ -67,7 +67,7 @@ STATUS_COLORS = {"offline": "red", "connected": "green", "managed": "yellow",
 
 
 class WelcomeScreen(Screen):
-    """Screen 1 — elegant welcome. Enter starts."""
+    """Screen 1 - elegant welcome. Enter starts."""
 
     BINDINGS = [("enter", "start", "Get started"), ("d", "demo", "Run demo"),
                 ("q", "quit", "Quit")]
@@ -99,7 +99,7 @@ class WelcomeScreen(Screen):
 
 
 class BuildingScreen(Screen):
-    """Screen 2 — what are you building? (optional, skippable)."""
+    """Screen 2 - what are you building? (optional, skippable)."""
 
     BINDINGS = [("escape", "skip", "Skip")]
 
@@ -129,7 +129,7 @@ class BuildingScreen(Screen):
 
 
 class ConnectAIScreen(Screen):
-    """Screen 3 — connect your AI. Only real providers are offered."""
+    """Screen 3 - connect your AI. Only real providers are offered."""
 
     BINDINGS = [("escape", "later", "Configure later")]
 
@@ -139,7 +139,7 @@ class ConnectAIScreen(Screen):
                      id="sub")
         opts = OptionList(id="provider-options")
         opts.add_option("Ollama (Local)")
-        opts.add_option("Configure later — start offline")
+        opts.add_option("Configure later - start offline")
         yield opts
 
     def on_mount(self) -> None:
@@ -157,7 +157,7 @@ class ConnectAIScreen(Screen):
 
 
 class OllamaScanScreen(Screen):
-    """Screen 4 — scan local Ollama models (real discovery)."""
+    """Screen 4 - scan local Ollama models (real discovery)."""
 
     BINDINGS = [("escape", "offline", "Continue offline")]
 
@@ -217,7 +217,7 @@ class OllamaScanScreen(Screen):
 
 
 class MemoryOnlineScreen(Screen):
-    """Screen 5 — the success moment."""
+    """Screen 5 - the success moment."""
 
     BINDINGS = [("enter", "done", "Open dashboard"), ("d", "done",
                                                       "Open dashboard")]
@@ -535,7 +535,7 @@ class BrainView(Vertical):
     def _refresh_log(self) -> None:
         log = "\n".join(self._app.log_lines[-8:])
         if not log and self._app.cell_count() == 0:
-            log = ("Empty memory — type `remember: I live in Seattle.` "
+            log = ("Empty memory - type `remember: I live in Seattle.` "
                    "or press R to replay the story.")
         elif not log:
             log = "Ready. Ask the brain, or press R to replay the story."
@@ -564,14 +564,14 @@ class ModelsPane(Static):
         lines.append(f"Active strategy: {cfg.strategy}")
         lines.append(f"Active model:   {app.live_model or cfg.model or 'Automatic'}")
         lines.append("")
-        lines.append("[bold]Local — Ollama[/bold]")
+        lines.append("[bold]Local - Ollama[/bold]")
         details, stale = app.models_snapshot()
         if not details:
             if app.ollama_state == "offline":
-                lines.append("  (Ollama offline — press O to connect, "
+                lines.append("  (Ollama offline - press O to connect, "
                              "or keep working offline)")
             else:
-                lines.append("  (no models pulled yet — "
+                lines.append("  (no models pulled yet - "
                              "`ollama pull qwen3:4b`, then O to rescan)")
         for d in details:
             size = d["size_gb"]
@@ -585,7 +585,7 @@ class ModelsPane(Static):
 
 
 class RetrievalLivePane(Static):
-    """The wow factor — every real retrieval with stage timings."""
+    """The wow factor - every real retrieval with stage timings."""
 
     def __init__(self, tracker: RetrievalTracker) -> None:
         super().__init__("", id="retrieval-pane")
@@ -639,7 +639,7 @@ class PerformancePane(Static):
 
 
 class ConnectionsPane(Static):
-    """MCP bridge + AI client status (honest — only what exists)."""
+    """MCP bridge + AI client status (honest - only what exists)."""
 
     def render(self) -> str:
         lines = [
@@ -664,7 +664,7 @@ class ConnectionsPane(Static):
 
 
 class MemoryBrainApp(App):
-    """ContextMemory TUI — onboarding + dashboard."""
+    """ContextMemory TUI - onboarding + dashboard."""
 
     CSS = """
     Screen { layout: vertical; background: #0b1020; color: #e8ecff; }
@@ -954,7 +954,7 @@ class MemoryBrainApp(App):
         # Memory always works offline: capture + deterministic extraction
         # need no model. A live model only upgrades extraction quality.
         if not content:
-            self._log("Nothing to remember — type `remember: <fact>`.")
+            self._log("Nothing to remember - type `remember: <fact>`.")
             return
         session = Session(
             session_id="live",

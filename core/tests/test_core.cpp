@@ -1,4 +1,4 @@
-// ContextMemory core — ETMC dependency-free test suite.
+// ContextMemory core - ETMC dependency-free test suite.
 //
 // Covers the write path (capture / reconcile / project / version), bi-temporal
 // validity, late-arriving events, exact dedup, container isolation, the

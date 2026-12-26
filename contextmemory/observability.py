@@ -55,11 +55,11 @@ class RetrievalEvent:
         lines.append(f"Search evaluated {self.hits} candidate(s) "
                      f"in {r.search_ms:.3f} ms")
         if r.pack and r.pack.used_fallback:
-            lines.append("Fallback used — broad candidate pass")
+            lines.append("Fallback used - broad candidate pass")
         elif r.pack and r.pack.sufficient:
-            lines.append("Evidence sufficient — no deep rerank needed")
+            lines.append("Evidence sufficient - no deep rerank needed")
         else:
-            lines.append("Evidence insufficient — conservative answer")
+            lines.append("Evidence insufficient - conservative answer")
         return lines
 
 

@@ -1,4 +1,4 @@
-// ContextMemory core — ETMC store implementation.
+// ContextMemory core - ETMC store implementation.
 //
 // Capture -> reconcile -> project -> compile -> search -> pack.
 // Reconcile is deterministic first: exact dedup, subject/predicate versioning
@@ -833,7 +833,7 @@ std::unordered_map<uint64_t, float> rrf_fuse(
 // --- date helpers -----------------------------------------------------------
 
 Timestamp epoch_ms(int y, int mo, int d) {
-    // Days from civil epoch (1970-01-01) — Howard Hinnant's algorithm.
+    // Days from civil epoch (1970-01-01) - Howard Hinnant's algorithm.
     y -= mo <= 2;
     const int era = (y >= 0 ? y : y - 399) / 400;
     const unsigned yoe = static_cast<unsigned>(y - era * 400);
@@ -1026,7 +1026,7 @@ void Store::chunk_and_index_episode(const Episode& ep) {
             tline.front() == '|' || tline.front() == '-' ||
             tline.front() == '*' || tline.find('\t') != std::string::npos;
         if (!is_new_turn && is_structured_header_line(tline)) {
-            // For markdown tables, capture only the FIRST header row — do not
+            // For markdown tables, capture only the FIRST header row - do not
             // overwrite it with subsequent data rows.
             if (!is_table_row || !in_structured_block || table_header.empty() ||
                 table_header.front() != '|') {
@@ -1235,7 +1235,7 @@ uint64_t Store::reconcile(const CellInput& in) {
     const Timestamp observed = in.observed_at ? in.observed_at : now_ms();
     const Timestamp valid = in.valid_from ? in.valid_from : observed;
 
-    // 1. exact dedup — same text already active: no-op.
+    // 1. exact dedup - same text already active: no-op.
     auto hit = content_hash_to_cell_.find(in.text);
     if (hit != content_hash_to_cell_.end()) {
         const MemoryCell* existing = cell(hit->second);
@@ -1823,7 +1823,7 @@ CompiledQuery Store::compile(const std::string& question,
     };
     // Check relative time BEFORE "in the past" so "in the past month" routes
     // to Relative rather than Historical (superseded). Simple past tense "was"
-    // is NOT unconditionally Historical — it only promotes to Historical below
+    // is NOT unconditionally Historical - it only promotes to Historical below
     // if anchored to a historical/superseded entity on a functional projection.
     Timestamp wd_probe = 0;
     const bool has_relative_cue =
@@ -1895,7 +1895,7 @@ CompiledQuery Store::compile(const std::string& question,
         }
         // Substring fallback for single-token entities embedded in
         // compounds the tokenizer split (rare; bounded: first 64 entities).
-        // Skipped at scale — n-gram lookup above covers the hot path.
+        // Skipped at scale - n-gram lookup above covers the hot path.
         if (plan.entity_seeds.empty() && entities_.size() <= 64) {
             for (const auto& e : entities_) {
                 if (e.container != container_) continue;
@@ -1940,7 +1940,7 @@ CompiledQuery Store::compile(const std::string& question,
     }
     trace.relation_mode = plan.relation_mode;
 
-    // 4. Tags — tokens of the question that match known tags.
+    // 4. Tags - tokens of the question that match known tags.
     const auto toks = tokenize(question);
     for (const auto& tok : toks) {
         auto it = tag_to_cells_.find(tok);
@@ -2227,7 +2227,7 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
     // Channel 3: discriminative entity adjacency (IDF-gated).
     // Rare entities (degree <= 25, e.g. "Acme Corp", "Red Rocks") seed RRF
     // directly; high-degree dialogue-participant hubs (e.g. "Caroline" with
-    // 200+ cells) must NOT inject arbitrary cells sorted by cell_id into RRF —
+    // 200+ cells) must NOT inject arbitrary cells sorted by cell_id into RRF -
     // they act only as a relevance tiebreak on cells already matched by
     // BM25 / dense / temporal channels.
     std::vector<std::pair<uint64_t, float>> entity_ranked;
@@ -2629,7 +2629,7 @@ std::vector<SearchResult> Store::search(const QueryPlan& plan,
         if (c->status == CellStatus::Forgotten ||
             c->status == CellStatus::Disputed)
             continue;
-        // Current mode must never surface a stale version — unless that cell
+        // Current mode must never surface a stale version - unless that cell
         // is the projection's truth-at-`at` (the newest member the agent had
         // observed by query time, which may still be a superseded cell when a
         // late-arriving event has not yet been observed).
@@ -3601,7 +3601,7 @@ void Store::load(const std::string& path) {
 
     // Commit: swap in the parsed state. Old-format journals (payload-only
     // CRC) load transparently and are re-saved in the new format on the next
-    // persist — no user data loss across the upgrade.
+    // persist - no user data loss across the upgrade.
     cells_ = std::move(t_cells);
     edges_ = std::move(t_edges);
     entities_ = std::move(t_entities);

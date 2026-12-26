@@ -1,4 +1,4 @@
-// ContextMemory core — index implementations (tokenizer, BM25, vectors).
+// ContextMemory core - index implementations (tokenizer, BM25, vectors).
 
 #include "cmcore/index.hpp"
 
@@ -700,7 +700,7 @@ std::vector<std::pair<uint64_t, float>> VectorIndex::top_k_excluding(
     const size_t k = std::min(top_k, n);
     out.reserve(k);
 
-    // Mark only excluded slots in O(|excluded|) — zero hash lookups in loop!
+    // Mark only excluded slots in O(|excluded|) - zero hash lookups in loop!
     std::vector<uint8_t> skip(n, 0);
     for (uint64_t eid : excluded) {
         auto it = index_of_.find(eid);

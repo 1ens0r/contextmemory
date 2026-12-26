@@ -4,12 +4,12 @@ Embeddings feed the dense vector retrieval channel and write-time semantic
 graph linking. Providers supported out of the box (zero extra dependencies,
 ``httpx`` only):
 
-* :class:`OllamaEmbedder` — native ``/api/embed`` (with ``/api/embeddings``
+* :class:`OllamaEmbedder` - native ``/api/embed`` (with ``/api/embeddings``
   fallback) for local models (``bge-base-en-v1.5``, ``nomic-embed-text``,
   ``mxbai-embed-large``, etc.).
-* :class:`OpenAICompatEmbedder` — ``/v1/embeddings`` for OpenAI, vLLM,
+* :class:`OpenAICompatEmbedder` - ``/v1/embeddings`` for OpenAI, vLLM,
   LM Studio, Together, and any compatible server.
-* :func:`auto_embedder` — zero-config probe that picks the best available
+* :func:`auto_embedder` - zero-config probe that picks the best available
   real embedding model and returns ``None`` offline (NEVER silently injects
   random hash vectors).
 
@@ -63,7 +63,7 @@ class Embedder(Protocol):
 class DeterministicHashEmbedder:
     """Pseudo-random but reproducible embeddings derived from text hashes.
 
-    Not semantically meaningful — only deterministic. Use for integration
+    Not semantically meaningful - only deterministic. Use for integration
     tests and the deterministic latency bench, not for real retrieval quality.
     """
 

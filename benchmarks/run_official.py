@@ -2,12 +2,12 @@
 
 Suites (all head-to-head on one rig, identical reader model):
 
-* ``beam`` — official BEAM-100K conversations (Mohammadta/BEAM, ICLR 2026),
+* ``beam`` - official BEAM-100K conversations (Mohammadta/BEAM, ICLR 2026),
   all 10 ability categories, official unified nugget-judge prompt replicated
   verbatim (judge model: qwen2.5:1.5b, disclosed substitution for GPT).
-* ``longmemeval`` — official oracle instances, official answer-check judge
+* ``longmemeval`` - official oracle instances, official answer-check judge
   prompts (see ``contextmemory.eval.scoring``), deterministic + judged scores.
-* ``locomo`` — official locomo10.json conversations, full QA sets.
+* ``locomo`` - official locomo10.json conversations, full QA sets.
 
 Systems: ``contextmemory`` (C++ ETMC + LLM extraction) vs ``full-history``
 vs ``recency`` baselines. At BEAM scale (130K tokens/convo) full-history
@@ -597,7 +597,7 @@ def make_judge(
 
 
 def make_extractor(extract_model: str) -> OllamaChatClient:
-    """Write-path client (extraction) — may differ from the reader model.
+    """Write-path client (extraction) - may differ from the reader model.
 
     Rig fairness rule: the SAME model drives the write path of EVERY
     contender (contextmemory's LLMExtractor and third parties' extraction
@@ -658,7 +658,7 @@ def cmd_beam(args: argparse.Namespace) -> int:
             sessions, probes, qdate, cid = load_beam_convo(bucket, ci)
         except (IndexError, KeyError, ValueError) as exc:
             print(f"convo index {ci} unavailable in {args.bucket}: {exc} "
-                  f"— skipped", flush=True)
+                  f"- skipped", flush=True)
             continue
         max_probes = getattr(args, "max_probes", 0) or 0
         if max_probes > 0 and len(probes) > max_probes:
@@ -992,7 +992,7 @@ def cmd_locomo(args: argparse.Namespace) -> int:
             convo = data[ci]
         except IndexError:
             print(f"convo index {ci} unavailable in locomo10 "
-                  f"({len(data)} convos) — skipped", flush=True)
+                  f"({len(data)} convos) - skipped", flush=True)
             continue
         conv = convo["conversation"]
         import re as _re

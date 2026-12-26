@@ -2,10 +2,10 @@
 
 Supports two modes:
 
-* **external** — connect to an already-running ``ollama serve`` (started in
+* **external** - connect to an already-running ``ollama serve`` (started in
   another terminal or as a system service). This is the "LLM runs via Ollama
   in another terminal" flow.
-* **managed** — launch ``ollama serve`` as a supervised child process from
+* **managed** - launch ``ollama serve`` as a supervised child process from
   this process, so the TUI runs Ollama under the hood.
 
 The manager probes the server, lists available models, can start/stop a
@@ -38,7 +38,7 @@ def strip_thinking(text: str) -> str:
 
     Ollama's ``think: false`` disables the separate ``thinking`` field, but
     reasoning models (Qwen3/Qwen3.5, Gemma 4, ...) may still emit reasoning
-    inline in ``content`` — wrapped in tags or as an orphaned closing tag.
+    inline in ``content`` - wrapped in tags or as an orphaned closing tag.
     Strip the tagged reasoning before showing or scoring a response. Untagged
     freeform reasoning cannot be detected reliably; it should not be hidden
     silently.
@@ -215,7 +215,7 @@ class OllamaChatClient:
             ),
         }
         if json_mode:
-            # Ollama's JSON grammar forces valid JSON output — essential for
+            # Ollama's JSON grammar forces valid JSON output - essential for
             # small local models that otherwise ramble instead of emitting the
             # requested {"cells": [...]} object.
             payload["format"] = "json"

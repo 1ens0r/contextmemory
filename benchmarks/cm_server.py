@@ -14,13 +14,13 @@ expects, backed by the ContextMemory engine:
 Each question in the harness maps to one ``container_tag`` (an isolated
 ContextMemory space). Spaces are created lazily on first use.
 
-Write path: deterministic by default (``NullExtractor`` — every turn stored
+Write path: deterministic by default (``NullExtractor`` - every turn stored
 verbatim as a cell through the C++ reconcile core, no LLM). Pass
 ``--extractor llm --model qwen3:4b`` to enable LLM extraction via Ollama
 (slow on CPU; ~45s/session).
 
 Read path: deterministic C++ hybrid retrieval + evidence packing. No LLM on
-the read path — the harness's answering model handles generation.
+the read path - the harness's answering model handles generation.
 
 stdlib only; no dependencies.
 """

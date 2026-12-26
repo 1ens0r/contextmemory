@@ -1,4 +1,4 @@
-"""Memory engine — ETMC orchestration.
+"""Memory engine - ETMC orchestration.
 
 Write path: capture immutable episodes (cheap, no LLM), extract structured
 cells (single LLM call per session, pluggable), reconcile deterministically in
@@ -873,7 +873,7 @@ class MemoryEngine:
                 "Rules:\n"
                 "- Check WHO each memory or excerpt is about (subject / speaker). "
                 "Never attribute a fact, item, plan, or realization about one "
-                "person to a different person — if it belongs to someone else or "
+                "person to a different person - if it belongs to someone else or "
                 "was never mentioned for the person asked, say clearly that you "
                 "do not have enough information.\n"
                 "- If multiple memories give different values for an evolving "

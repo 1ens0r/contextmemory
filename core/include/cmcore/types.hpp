@@ -1,4 +1,4 @@
-// ContextMemory core — ETMC primitive types and data model.
+// ContextMemory core - ETMC primitive types and data model.
 //
 // Event-Sourced Temporal Memory Compiler (ETMC):
 // raw interaction is treated as an immutable event stream (Episode). The
@@ -11,8 +11,8 @@
 //   StateProjection  current answer keyed by (container, subject, predicate)
 //
 // Two clocks per cell:
-//   observed_at  system time — when ContextMemory learned the statement
-//   valid_from   event time  — when the statement became true in the world
+//   observed_at  system time - when ContextMemory learned the statement
+//   valid_from   event time  - when the statement became true in the world
 // A cell is usable at time t only if it was observed by t AND its validity
 // window covers t. This distinguishes "I moved last month" (said today) from
 // "I lived in New York last year" and handles late-arriving corrections.

@@ -1,4 +1,4 @@
-// ContextMemory core — the ETMC store.
+// ContextMemory core - the ETMC store.
 //
 // Write path: capture immutable episodes (cheap, synchronous, no LLM), then
 // reconcile compact memory cells produced by the extraction layer. Reconcile

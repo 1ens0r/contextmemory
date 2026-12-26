@@ -197,4 +197,4 @@ def demo_session(step: DemoStep) -> Session | None:
     )
 
 
-DEMO_TITLE = "ContextMemory — ETMC Demo"
+DEMO_TITLE = "ContextMemory - ETMC Demo"

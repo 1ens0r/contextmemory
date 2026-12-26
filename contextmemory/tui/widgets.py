@@ -1,4 +1,4 @@
-"""ContextMemory TUI — the visual brain.
+"""ContextMemory TUI - the visual brain.
 
 Screens:
   1  Live Brain   conversation -> extracted cells -> current profile
@@ -98,7 +98,7 @@ class BenchPane(Static):
 
     The ContextMemory tokens/ms come from the last real retrieval on this
     run. Baseline rows are order-of-magnitude estimates, not measured
-    head-to-head runs — see benchmarks/ for real measured comparisons.
+    head-to-head runs - see benchmarks/ for real measured comparisons.
     """
 
     def render(self) -> Table:
@@ -150,7 +150,7 @@ class ProfilePaneHQ(Static):
             table.add_row("-", "profile unavailable")
             return table
         if not prof.static_facts and not prof.dynamic_facts:
-            table.add_row("-", "empty — type `remember: <fact>` in Brain, "
+            table.add_row("-", "empty - type `remember: <fact>` in Brain, "
                                "or press R for the demo")
             return table
         for f in prof.static_facts[:10]:

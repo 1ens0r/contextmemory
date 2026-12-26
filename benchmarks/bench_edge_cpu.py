@@ -1,6 +1,6 @@
 """Bare-metal Edge AI CPU-only benchmark for ContextMemory ETMC v4.
 
-Measures (zero LLM calls — pure C++20 engine + OS I/O):
+Measures (zero LLM calls - pure C++20 engine + OS I/O):
 1. Active SIMD backend (``avx2-sq8``, ``neon-dotprod-sq8``, ``neon-sq8``,
    or ``scalar-sq8``).
 2. SQ8 Int8 quantization fidelity vs exact float32 cosine (RMS error, max

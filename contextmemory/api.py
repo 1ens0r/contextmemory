@@ -117,7 +117,7 @@ class MemoryClient:
     """The public memory layer API for one container tag.
 
     Memory is persisted to a per-container journal automatically, so a fresh
-    client in a later process recalls what earlier sessions stored — the
+    client in a later process recalls what earlier sessions stored - the
     "context follows you" guarantee. Pass ``journal_path=None`` to keep a
     client in-memory only.
     """

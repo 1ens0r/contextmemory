@@ -10,7 +10,7 @@ thinks, or they time out. Non-streaming responses keep ``content`` clean
 
 This proxy accepts OpenAI ``/v1/chat/completions`` (streaming or not),
 performs the underlying call against Ollama's OWN OpenAI-compatible endpoint
-with ``stream: false`` (the fast, validated path — reasoning is kept in a
+with ``stream: false`` (the fast, validated path - reasoning is kept in a
 separate field and ``content`` stays clean), and returns the content.
 Streaming clients receive a faithful SSE replay.
 

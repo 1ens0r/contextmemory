@@ -177,7 +177,7 @@ def judge_results(
 
     Returns (report, results) where each result carries its judged label.
     A judge call that raises marks that item unjudged (judged=None) instead
-    of aborting the whole run — one flaky completion must not lose hours of
+    of aborting the whole run - one flaky completion must not lose hours of
     replay evidence.
     """
     labeled: list[ReplayResult] = []

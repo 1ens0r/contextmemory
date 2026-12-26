@@ -1,4 +1,4 @@
-"""Structured extraction — the write path's only LLM use.
+"""Structured extraction - the write path's only LLM use.
 
 The architecture constraint: the write path performs a single-pass extraction
 per session (Qwen3 non-thinking mode), then hands compact CellInput records to
@@ -65,10 +65,10 @@ details from this conversation for a long-term memory system.
 Return ONLY a JSON object with a "cells" array. Each cell is one \
 self-contained factual statement with:
 - "text": one concise, self-contained fact (resolve pronouns, keep exact names)
-- "subject": canonical entity the fact is about — use "user" for the primary \
+- "subject": canonical entity the fact is about - use "user" for the primary \
 user, or the person/tool's lowercase name in multi-speaker or technical chats \
 (e.g. "alice", "bob", "service_x")
-- "predicate": canonical normalized attribute — prefer one of: \
+- "predicate": canonical normalized attribute - prefer one of: \
 "location", "employer", "job_title", "name", "preference", "hobby", "pet", \
 "plan", "skill", "project", "relationship", "education", "health", \
 "possession", "service", "schedule", "algorithm", "deadline", "event", "fact".
@@ -89,12 +89,12 @@ Rules:
   items, emit separate cells so updating or retrieving one never hides another).
 - Capture EVERY explicit number, date, time, duration, item, shop/place,
   favorite food/ingredient, and named entity stated by the user or named
-  speakers — casual "by the way" remarks are often asked about later.
+  speakers - casual "by the way" remarks are often asked about later.
 - Also capture concrete factual answers, schedules, or tool mappings stated by
   the assistant when they answer a specific user question (skip generic advice
   or boilerplate tutorials).
 - In multi-speaker dialogues (e.g. "Alice: ...", "Bob: ..."), attribute
-  each fact strictly to the exact speaker or person it describes — never swap
+  each fact strictly to the exact speaker or person it describes - never swap
   speakers or merge one speaker's plans/realizations onto the other.
 - Skip small talk, greetings, and generic filler.
 - If the conversation has no durable facts, return {{"cells": []}}.

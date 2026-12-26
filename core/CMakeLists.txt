@@ -23,7 +23,7 @@ if(MSVC)
   target_compile_definitions(cmcore PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
   target_compile_options(cmcore PRIVATE -Wall -Wextra -Wpedantic)
-  # Note: Do NOT pass unconditional -mavx2 -mfma here — binaries built on an
+  # Note: Do NOT pass unconditional -mavx2 -mfma here - binaries built on an
   # AVX2 host would SIGILL on older CPUs/VMs. index.cpp uses runtime CPU
   # dispatch (__attribute__((target("avx2,fma"))) + __builtin_cpu_supports).
 endif()

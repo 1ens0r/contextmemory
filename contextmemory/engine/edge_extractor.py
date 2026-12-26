@@ -12,7 +12,7 @@ edge devices with deterministic English linguistic + structural compilation:
   ``job_title``, ``personal_best``, ``service``, ``preference``, ``education``,
   ``pet``, ``hobby``, ``plan``, ``health``, ``relationship``, ``possession``)
   so the C++ ETMC core builds bi-temporal ``StateProjection`` chains, closes
-  validity windows, links ``Updates`` edges, and activates SleepGate — all in
+  validity windows, links ``Updates`` edges, and activates SleepGate - all in
   microseconds with ZERO LLM calls.
 * Assistant boilerplate filtering: generic essays are skipped (verbatim text
   still lives in C++ ``EpisodeSpan``s), while high-signal structured lines

@@ -63,15 +63,15 @@ export const InspectorPanel: React.FC = () => {
         <div className="triple-box">
           <div className="triple-cell">
             <span className="triple-label">Subject</span>
-            <span className="triple-val">{selectedNode.subject || "—"}</span>
+            <span className="triple-val">{selectedNode.subject || "-"}</span>
           </div>
           <div className="triple-cell">
             <span className="triple-label">Predicate</span>
-            <span className="triple-val">{selectedNode.predicate || "—"}</span>
+            <span className="triple-val">{selectedNode.predicate || "-"}</span>
           </div>
           <div className="triple-cell">
             <span className="triple-label">Object</span>
-            <span className="triple-val">{selectedNode.object || "—"}</span>
+            <span className="triple-val">{selectedNode.object || "-"}</span>
           </div>
         </div>
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""cmbench — one-command memory benchmark runner (stdlib only).
+"""cmbench - one-command memory benchmark runner (stdlib only).
 
 Downloads, installs, and runs the memory benchmarks on ANY machine
 (Windows / macOS / Linux) with the SAME model for every system, serially,
@@ -16,18 +16,18 @@ Single-command usage (from anywhere)::
         cd contextmemory; py scripts/cmbench.py --model qwen3:4b
 
 What it does, in order:
-  1. ENV    — checks Python >= 3.11, installs ContextMemory (pip -e .,
+  1. ENV    - checks Python >= 3.11, installs ContextMemory (pip -e .,
              builds the C++ core; needs cmake+ninja+compiler with hints).
-  2. MODEL  — probes the reader (--base-url, Ollama by default), lists
+  2. MODEL  - probes the reader (--base-url, Ollama by default), lists
              models, pulls --model on request.
-  3. DATA   — fetches missing OFFICIAL datasets (LongMemEval oracle/S,
+  3. DATA   - fetches missing OFFICIAL datasets (LongMemEval oracle/S,
              LoCoMo, BEAM parquet) with MB progress bars. URLs are pinned
              to upstream repos (see DATASETS) and verified.
-  4. RUN    — runs suites SERIALLY in fixed order (contextmemory first,
+  4. RUN    - runs suites SERIALLY in fixed order (contextmemory first,
              then supermemory, then baselines): dims + bench run EVERY
              system separately; official suites share one replay + judge.
              stdout streamed live.
-  5. REPORT — checkpoints JSONL under reports/runs/cmbench-<ts>/ plus
+  5. REPORT - checkpoints JSONL under reports/runs/cmbench-<ts>/ plus
              REPORT.md (metrics tables, rig, sources, readiness, bias
              controls) and summary.json.
 
@@ -38,8 +38,8 @@ third parties fail closed (skipped with reason, never zeros),
 
 Optional head-to-heads (no key = cleanly skipped, never faked):
   --with-supermemory  clone supermemoryai/supermemory for reference,
-                      install the official SDK, and — when
-                      SUPERMEMORY_API_KEY is set — add it to the lineup
+                      install the official SDK, and - when
+                      SUPERMEMORY_API_KEY is set - add it to the lineup
                       through benchmarks/adapters (same reader, same
                       prompt shape, async ingest polled to done).
 
@@ -160,7 +160,7 @@ def phase_env(root: Path, args: argparse.Namespace) -> None:
         sys.exit("Python >= 3.11 required, found " + sys.version.split()[0])
     try:
         import contextmemory  # noqa: F401
-        log("contextmemory already installed — skipping reinstall")
+        log("contextmemory already installed - skipping reinstall")
         return
     except ImportError:
         pass
@@ -173,7 +173,7 @@ def phase_env(root: Path, args: argparse.Namespace) -> None:
         ("ninja", "install ninja: apt/brew/choco install ninja"),
     ):
         if shutil.which(tool) is None:
-            log(f"WARNING: {tool} not found — {hint}")
+            log(f"WARNING: {tool} not found - {hint}")
     installers = []
     if shutil.which("uv") is not None:
         installers.append(["uv", "pip", "install", "-e", "."])
@@ -185,7 +185,7 @@ def phase_env(root: Path, args: argparse.Namespace) -> None:
         if run(cmd, root) == 0:
             break
     else:
-        sys.exit("pip install failed — install a C++/CMake/Ninja toolchain "
+        sys.exit("pip install failed - install a C++/CMake/Ninja toolchain "
                  "and re-run.")
     # Re-verify in a FRESH interpreter: the running process never picks up
     # newly written .pth entries, so an in-process import would lie.
@@ -194,20 +194,20 @@ def phase_env(root: Path, args: argparse.Namespace) -> None:
         cwd=str(root), capture_output=True)
     if probe.returncode != 0:
         sys.exit("install reported success but a fresh python still cannot "
-                 "import contextmemory — check which python/pip pair ran.")
+                 "import contextmemory - check which python/pip pair ran.")
 
 
 def ensure_pandas(root: Path, args: argparse.Namespace) -> bool:
     try:
         import pandas  # noqa: F401
-        log("pandas already installed — skipping")
+        log("pandas already installed - skipping")
         return True
     except ImportError:
         pass
     if args.no_install:
-        log("pandas missing and --no-install passed — dropping beam suite")
+        log("pandas missing and --no-install passed - dropping beam suite")
         return False
-    log("BEAM suite needs pandas+pyarrow — installing")
+    log("BEAM suite needs pandas+pyarrow - installing")
     if not args.yes and sys.stdin.isatty():
         ans = input("pip install pandas pyarrow? [Y/n]: ").strip().lower()
         if ans not in ("", "y", "yes"):
@@ -234,16 +234,16 @@ def ensure_ollama_up(root: Path, base_url: str,
 
     Returns True when /api/tags answers. The server is intentionally left
     running (it is a service; PID + stop command are logged). Only acts on
-    the DEFAULT local URL — hosted bases are never auto-started.
+    the DEFAULT local URL - hosted bases are never auto-started.
     """
     if ollama_models(base_url) is not None:
         return True
     if base_url.rstrip("/") != "http://localhost:11434":
         return False
     if shutil.which("ollama") is None:
-        err("no `ollama` binary found — install it from ollama.com, then re-run")
+        err("no `ollama` binary found - install it from ollama.com, then re-run")
         return False
-    log("Ollama is down — starting `ollama serve` in the background…")
+    log("Ollama is down - starting `ollama serve` in the background…")
     try:
         if sys.platform == "win32":
             proc = subprocess.Popen(
@@ -287,7 +287,7 @@ def ensure_model_pulled(root: Path, args: argparse.Namespace,
     if shutil.which("ollama") is None:
         sys.exit(f"model {args.model!r} missing and no `ollama` binary. "
                  f"Install from ollama.com, then: ollama pull {args.model}")
-    log(f"model {args.model!r} missing — downloading "
+    log(f"model {args.model!r} missing - downloading "
         f"(`ollama pull {args.model}`, one-time, may take a while)…")
     t0 = time.monotonic()
     rc = run(["ollama", "pull", args.model], root)
@@ -306,7 +306,7 @@ def split_runnable_suites(suites: list[str],
     """Keep model-free suites when no reader is reachable.
 
     `bench` uses a null reader (pure latency, no model). Everything else
-    needs a live model. Dropping — not crashing — is the Apple behavior:
+    needs a live model. Dropping - not crashing - is the Apple behavior:
     the user still gets signal, plus the exact fix.
     """
     if reader_ok:
@@ -521,7 +521,7 @@ def md_table(headers: list[str], rows: list[tuple]) -> str:
 
 def order_systems(systems: list[str]) -> list[str]:
     """Run order, fixed for comparability: contextmemory first (full detail),
-    then supermemory, then baselines. Order never affects scores — every
+    then supermemory, then baselines. Order never affects scores - every
     system gets a fresh container and identical inputs."""
     first = [s for s in systems if s == "contextmemory"]
     second = [s for s in systems if s == "supermemory"]
@@ -592,7 +592,7 @@ def _run_one(args: argparse.Namespace, root: Path, outdir: Path,
     blob = "".join(text)
     status = "OK" if rc == 0 else ("TIMEOUT" if timed_out else f"FAILED({rc})")
     summary = parse_summary(suite, blob)
-    log(f"run {key}: {status} in {dt:.0f}s — {summary}")
+    log(f"run {key}: {status} in {dt:.0f}s - {summary}")
     return {
         "exit": rc, "seconds": round(dt, 1), "summary": summary,
         "timed_out": timed_out, "log": str(logfile),
@@ -609,7 +609,7 @@ def dataset_provenance(
             rows.append((rel, "missing", "-", DATASETS.get(rel, "")))
             continue
         size = f"{p.stat().st_size / 1e6:.1f} MB"
-        # Row counts for JSON datasets (cheap except the 277MB S file —
+        # Row counts for JSON datasets (cheap except the 277MB S file -
         # count it by top-level split instead of full parse).
         count = "-"
         if p.suffix == ".json" and p.stat().st_size < 100_000_000:
@@ -636,14 +636,14 @@ def render_markdown(root: Path, outdir: Path, results: dict[str, dict],
         [s.strip() for s in args.systems.split(",")]))
     skip_note = (" · skipped: " + ",".join(dropped)) if dropped else ""
     # Contender banner: who ACTUALLY ran vs who was skipped. A skipped
-    # contender must be visible at a glance — never buried in a table.
+    # contender must be visible at a glance - never buried in a table.
     ran = sorted({k.split(":")[1] if ":" in k else "lineup"
                   for k in results})
     skipped_tp = [s for s, st, _ in readiness if st != "in lineup"]
     banner = (f"RAN: {', '.join(ran) or 'nothing'}"
               + (f" · SKIPPED: {', '.join(skipped_tp)}" if skipped_tp else "")
               + (" · (all requested contenders ran)" if not skipped_tp else
-                 " · (skipped contenders scored NOTHING — see readiness)"))
+                 " · (skipped contenders scored NOTHING - see readiness)"))
     extract = (getattr(args, "extract_model", "") or "").strip()
     lines = [
         "# cmbench report",
@@ -692,7 +692,7 @@ def render_markdown(root: Path, outdir: Path, results: dict[str, dict],
     for key, r in results.items():
         suite = key.split(":")[0]
         system = key.split(":")[1] if ":" in key else ""
-        title = f"## {suite}" + (f" — {system}" if system else " (lineup)")
+        title = f"## {suite}" + (f" - {system}" if system else " (lineup)")
         lines += [title, ""]
         logname = Path(r.get("log", "")).name or f"{key}.log"
         blob = _read_log_file(outdir, key)
@@ -725,13 +725,13 @@ def render_markdown(root: Path, outdir: Path, results: dict[str, dict],
         "",
         "## Bias controls (how this stays honest)",
         "",
-        "- One rig, one reader model, serial execution — every system sees "
+        "- One rig, one reader model, serial execution - every system sees "
         "identical sessions in identical order.",
         "- Official suites share one replay runner and one judge; "
         f"judge: `{judge_note}`.",
         "- Third parties use the same reader and the same prompt shape as "
         "the local engine (only retrieval/storage is theirs).",
-        "- Skipped contenders are reported as skipped with the reason — "
+        "- Skipped contenders are reported as skipped with the reason - "
         "never as zero scores.",
         "- `dims`/`bench` are ContextMemory harnesses for gaps public "
         "benchmarks don't cover; they run for EVERY lineup system, and the "
@@ -805,19 +805,19 @@ def ensure_supermemory_sdk(root: Path, args: argparse.Namespace) -> None:
     """Best-effort `pip install supermemory` (explicit opt-in = consent)."""
     try:
         import supermemory  # noqa: F401
-        log("supermemory SDK already installed — skipping")
+        log("supermemory SDK already installed - skipping")
         return
     except ImportError:
         pass
     if args.no_install:
-        log("supermemory SDK missing and --no-install passed — skipping")
+        log("supermemory SDK missing and --no-install passed - skipping")
         return
     log("installing supermemory SDK (third-party contender)")
     cmd = (["uv", "pip", "install", "supermemory"] if shutil.which("uv")
            else [sys.executable, "-m", "pip", "install", "supermemory",
                  "--disable-pip-version-check"])
     if run(cmd, root) != 0:
-        err("supermemory SDK install failed — contender will be skipped")
+        err("supermemory SDK install failed - contender will be skipped")
 
 
 def check_supermemory_ready() -> tuple[bool, str]:
@@ -831,14 +831,14 @@ def check_supermemory_ready() -> tuple[bool, str]:
     ready, detail = probe_supermemory()
     if not ready and "no key" in detail:
         # Their documented self-host port: if something listens there,
-        # say so (the binary prints its API key on first boot — paste it
+        # say so (the binary prints its API key on first boot - paste it
         # into SUPERMEMORY_API_KEY). Port-open is a hint, not a claim.
         import socket as _sock
 
         try:
             with _sock.create_connection(("127.0.0.1", 6767), timeout=1.0):
                 detail += ("; local :6767 is OPEN (their self-host default)"
-                           " — use the API key that binary printed")
+                           " - use the API key that binary printed")
         except OSError:
             pass
     return ready, detail
@@ -859,7 +859,7 @@ def maybe_supermemory(root: Path,
         log("cloning supermemoryai/supermemory (reference, ~200MB)…")
         if run(["git", "clone", "--depth", "1", SUPERMEMORY_REPO, str(dest)],
                root) != 0:
-            err("supermemory clone failed — reference unavailable")
+            err("supermemory clone failed - reference unavailable")
     else:
         log("supermemory reference not cloned "
             "(pass --with-supermemory to fetch it)")
@@ -873,11 +873,11 @@ def maybe_supermemory(root: Path,
             args.systems_list.append("supermemory")
             args.systems_list = order_systems(args.systems_list)
             args.systems = ",".join(args.systems_list)
-            log("supermemory ready — added to the lineup")
+            log("supermemory ready - added to the lineup")
     else:
         readiness.append(("supermemory", "skipped", detail))
         if "supermemory" in args.systems_list:
-            log(f"supermemory requested but not ready ({detail}) — "
+            log(f"supermemory requested but not ready ({detail}) - "
                 f"it will fail closed with instructions, not score zeros")
     return readiness
 
@@ -1036,7 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
         err(READER_FIX.format(model=args.model))
         return 2
     if "beam" in args.suites and not ensure_pandas(root, args):
-        log("pandas declined — dropping beam suite")
+        log("pandas declined - dropping beam suite")
         args.suites = [s for s in args.suites if s != "beam"]
     phase_data(root, args.suites)
     if args.check:

@@ -1,4 +1,4 @@
-// ContextMemory core — lexical and vector indexes.
+// ContextMemory core - lexical and vector indexes.
 //
 // All indexes are in-process and dependency-free: BM25 over a hand-rolled
 // inverted index with a small stopword list, and a dense vector index using

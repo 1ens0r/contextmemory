@@ -91,7 +91,7 @@ def _pick_chat_model(models: list[str], *, edge: bool = False) -> str:
 
 
 def run_setup(*, auto: bool = False, edge: bool = False) -> int:
-    print("ContextMemory setup — local-first memory for your model.\n")
+    print("ContextMemory setup - local-first memory for your model.\n")
     cfg = AppConfig.load()
     base_url = cfg.base_url or _OLLAMA_DEFAULT
 

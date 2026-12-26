@@ -1,4 +1,4 @@
-// ContextMemory core — nanobind Python bindings.
+// ContextMemory core - nanobind Python bindings.
 //
 // Bound surface: Store with capture (episodes), reconcile (cells), state
 // projections, query compilation, deterministic search, token-budget evidence
@@ -89,7 +89,7 @@ SearchResult result_from_dict(const nb::dict& d) {
     r.salience = nb::cast<float>(d["salience"]);
     r.access_heat = nb::cast<uint32_t>(d["access_heat"]);
     // observed_at is new in the hardened core; old callers (cached dicts)
-    // may not carry it — default to 0 rather than KeyError.
+    // may not carry it - default to 0 rather than KeyError.
     r.observed_at =
         d.contains("observed_at") ? nb::cast<int64_t>(d["observed_at"]) : 0;
     r.valid_from = nb::cast<int64_t>(d["valid_from"]);

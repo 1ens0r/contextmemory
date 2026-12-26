@@ -30,7 +30,7 @@ def test_set_extractor_keeps_store() -> None:
     swapped = _Extractor()
     client.set_extractor(swapped)
     assert client.engine.store.cell_count == 1  # store survives the swap
-    # a fresh client would have an empty store — proves the extractor change
+    # a fresh client would have an empty store - proves the extractor change
     # did not rebuild the engine
     assert client.projection("user", "location") is not None
 

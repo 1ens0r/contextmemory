@@ -1,4 +1,4 @@
-# Run Report — ETMC v5: Frontier & Edge CPU-Only SOTA Evaluation
+# Run Report - ETMC v5: Frontier & Edge CPU-Only SOTA Evaluation
 
 **Date:** 2026-12-25
 **Release:** ContextMemory `v0.5.0` (ETMC v5)
@@ -10,11 +10,11 @@
 
 Validate ETMC v5 honestly across **both** compute tiers with fair, same-rig head-to-head controls and full-dataset retrieval sweeps:
 
-1. **Frontier LongMemEval-S** (`~48` sessions / `~115K` tokens per question) — end-to-end judged vs controlled `hybrid-rag` + **full 500-question zero-LLM retrieval recall** vs `hybrid-rag`.
-2. **LoCoMo** (`locomo10.json`, all 5 categories) — **full 10-conversation (1,978 evidenced QA) zero-LLM retrieval sweep** vs `hybrid-rag` + **Edge CPU-only `gemma4:e2b` full 199-QA** convo 0 head-to-head vs ETMC v4 and self-hosted Supermemory.
-3. **BEAM-100K** (`100K-00000-of-00001.parquet`, 100,000-token dialogue, all 10 official abilities) — Edge CPU-only `gemma4:e2b` head-to-head vs `recency-8k` under the official BEAM per-rubric judge.
-4. **LongMemEval-Oracle & `dims`** (`evolution`, `forgetting`, `write-precision`) — Edge CPU-only `gemma4:e2b` head-to-head vs self-hosted Supermemory.
-5. **Bare-Metal C++20 Scale Benchmark** (`benchmarks/bench_edge_cpu.py`) — SQ8 Int8 fidelity, 100 → 50,000 cells (100K indexed entries) latency, RAM, and incremental WAL.
+1. **Frontier LongMemEval-S** (`~48` sessions / `~115K` tokens per question) - end-to-end judged vs controlled `hybrid-rag` + **full 500-question zero-LLM retrieval recall** vs `hybrid-rag`.
+2. **LoCoMo** (`locomo10.json`, all 5 categories) - **full 10-conversation (1,978 evidenced QA) zero-LLM retrieval sweep** vs `hybrid-rag` + **Edge CPU-only `gemma4:e2b` full 199-QA** convo 0 head-to-head vs ETMC v4 and self-hosted Supermemory.
+3. **BEAM-100K** (`100K-00000-of-00001.parquet`, 100,000-token dialogue, all 10 official abilities) - Edge CPU-only `gemma4:e2b` head-to-head vs `recency-8k` under the official BEAM per-rubric judge.
+4. **LongMemEval-Oracle & `dims`** (`evolution`, `forgetting`, `write-precision`) - Edge CPU-only `gemma4:e2b` head-to-head vs self-hosted Supermemory.
+5. **Bare-Metal C++20 Scale Benchmark** (`benchmarks/bench_edge_cpu.py`) - SQ8 Int8 fidelity, 100 → 50,000 cells (100K indexed entries) latency, RAM, and incremental WAL.
 
 ---
 
@@ -22,11 +22,11 @@ Validate ETMC v5 honestly across **both** compute tiers with fair, same-rig head
 
 | Component | Configuration |
 |---|---|
-| Host Hardware | AMD Ryzen 7 5700G (8C/16T), 32 GB RAM — **CPU-only, no GPU** |
+| Host Hardware | AMD Ryzen 7 5700G (8C/16T), 32 GB RAM - **CPU-only, no GPU** |
 | OS / Compiler / Runtime | Linux x86_64, GCC 14.2.0, Python 3.13.5, SIMD: **`avx2-sq8`** |
 | Embeddings | Local CPU `hf.co/CompendiumLabs/bge-base-en-v1.5-gguf:latest` (768d) via Ollama `:11434` (SQLite-cached per unique text across contenders on shared runs) |
 | Edge CPU Reader | `gemma4:e2b` (`think=False`, Ollama `v0.40.25` on `127.0.0.1:11435`) |
-| Local Cross-Family Judge | `qwen2.5:7b` (Alibaba Qwen 2.5 7B vs Google Gemma 4 reader — strictly cross-family) |
+| Local Cross-Family Judge | `qwen2.5:7b` (Alibaba Qwen 2.5 7B vs Google Gemma 4 reader - strictly cross-family) |
 | Frontier Reader & Judge (LongMemEval-S) | Reader: `opencode-go/gpt-5.6-luna` · Independent Judge: `opencode-go/deepseek-v4.1-flash#max` (cross-family) |
 | Third-Party Reference | Self-hosted `supermemory-server` `v0.0.8` + SDK `supermemory==3.62.0` (`gemma4:e2b`, 0 timeouts) |
 
@@ -66,7 +66,7 @@ Source artifact: `benchmarks/results/lmes_500_recall_v5_lexical.json`.
 | `single-session-user` | 64 | **100.00% / 100.00%** | 98.44% / 98.44% | **+1.56 pts** |
 | `temporal-reasoning` | 127 | **96.85% / 94.49%** | 94.49% / 81.10% | **+13.39 pts** |
 | **ALL 470 Answerable (500 total)** | **470** | **98.09% / 94.89%** (`92.34%` all `ans_sids`) | 96.38% / 83.40% (`80.64%` all `ans_sids`) | **+11.49 pts** |
-| **Packed Context / Latency** | — | **1,946 tok (98.41% cut) · `4.17 ms` recall · `212 ms` ingest** | 1,045 tok · `3.85 ms` recall | Zero GPU / Zero API |
+| **Packed Context / Latency** | - | **1,946 tok (98.41% cut) · `4.17 ms` recall · `212 ms` ingest** | 1,045 tok · `3.85 ms` recall | Zero GPU / Zero API |
 
 #### B. FULL 10-Conversation LoCoMo (`locomo10.json`, ALL 1,978 Evidenced QA, Zero LLM + `bge-base-en-v1.5`)
 
@@ -74,11 +74,11 @@ Source artifact: `benchmarks/results/locomo10_full_recall_v5.json`.
 
 | Category | `n` | **`contextmemory-edge` Any / ALL** | `hybrid-rag` Any / ALL | **ETMC v5 Gain (ALL)** |
 |---|---:|---:|---:|---:|
-| Cat 1 — Multi-hop | 282 | **96.81% / 54.26%** | 90.43% / 37.94% | **+16.32 pts** |
-| Cat 2 — Temporal | 320 | **95.63% / 93.13%** | 89.38% / 86.25% | **+6.88 pts** |
-| Cat 3 — Open-domain / Inferential | 89 | **79.78% / 51.69%** | 67.42% / 43.82% | **+7.87 pts** |
-| Cat 4 — Single-hop | 841 | **93.46% / 91.80%** | 88.11% / 86.56% | **+5.24 pts** |
-| Cat 5 — Adversarial evidence | 446 | **86.32% / 85.20%** | 81.61% / 80.04% | **+5.16 pts** |
+| Cat 1 - Multi-hop | 282 | **96.81% / 54.26%** | 90.43% / 37.94% | **+16.32 pts** |
+| Cat 2 - Temporal | 320 | **95.63% / 93.13%** | 89.38% / 86.25% | **+6.88 pts** |
+| Cat 3 - Open-domain / Inferential | 89 | **79.78% / 51.69%** | 67.42% / 43.82% | **+7.87 pts** |
+| Cat 4 - Single-hop | 841 | **93.46% / 91.80%** | 88.11% / 86.56% | **+5.24 pts** |
+| Cat 5 - Adversarial evidence | 446 | **86.32% / 85.20%** | 81.61% / 80.04% | **+5.16 pts** |
 | **ALL 10 Conversations (10–0 sweep)** | **1,978** | **92.06% / 83.37%** (`5,163` cells) | 86.25% / 76.19% (`5,880` cells) | **+7.18 pts** (−12.2% fewer cells) |
 
 - **Ablation impact of phatic filtering + media coalescing + informational-density span guard on LoCoMo convo 0 (`n=197`):** Stored cells dropped **`2.57×`** (`937 → 365`), Any-evidence recall jumped **`82.7% → 94.4%` (+11.7 pts)**, All-evidence recall jumped **`74.1% → 87.8%` (+13.7 pts)**, Cat 1 all-evidence jumped **`+25.0 pts`**, and Cat 2 temporal reached **`100.0%` (`37/37`)**.
@@ -102,7 +102,7 @@ Source artifacts: `benchmarks/results/locomo_20261225-212452.jsonl`, `locomo0_ju
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **`contextmemory-edge` (ETMC v5)** | **0.317 (63/199)** | **0.5226 (104/199)** | **0.5789 (88/152)** | **0.2500** | **0.7027 (26/37)** | **0.2308** | **0.7286 (51/70)** | 0.3404 |
 | `contextmemory-edge` (ETMC v4) | 0.236 (47/199) | 0.3518 (70/199) | 0.2961 (45/152) | 0.1562 | 0.2703 (10/37) | 0.0769 | 0.4143 (29/70) | **0.5319** |
-| `supermemory` (self-host, `qwen2.5:1.5b`) | 0.111 (22/199) | — | — | — | — | — | — | — |
+| `supermemory` (self-host, `qwen2.5:1.5b`) | 0.111 (22/199) | - | - | - | - | - | - | - |
 
 - **Observation:** ETMC v5 nearly **doubled** QA accuracy on the exact same 2.3B edge CPU model (**`57.89%` vs `29.61%`, +28.28 pts**), with **`70.27%` on temporal (+43.24 pts / 2.60×)** and **`72.86%` on single-hop (+31.43 pts)**. The drop on Cat 5 (`0.5319 → 0.3404`) is honest and instructive: v4 abstained more often because retrieval missed evidence, whereas v5 retrieves the swapped-speaker fact and the 2.3B reader sometimes states what the other speaker did without explicitly opening with an abstention phrase (on frontier models, Cat 5 was `100%`).
 
@@ -131,8 +131,8 @@ Source artifact: `benchmarks/results/beam100K_20261225-215931.jsonl`.
 
 | Cells | Indexed Entries | Needle Found | Ingest / cell | **ETMC v5 Hit p50 / p95** | ETMC v4 Hit p50 | **Speedup vs v4 (v3)** | SQ8 Vec RAM (vs f32) | Total Store RAM | Disk Journal |
 |---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
-| 100 | 200 | True | 0.0190 ms | **0.086 / 0.111 ms** | 0.021 ms | — | 0.08 MB (0.29 MB) | 0.16 MB | 0.13 MB |
-| 500 | 1,000 | True | 0.0160 ms | **0.148 / 0.193 ms** | 0.072 ms | — | 0.38 MB (1.46 MB) | 0.80 MB | 0.65 MB |
+| 100 | 200 | True | 0.0190 ms | **0.086 / 0.111 ms** | 0.021 ms | - | 0.08 MB (0.29 MB) | 0.16 MB | 0.13 MB |
+| 500 | 1,000 | True | 0.0160 ms | **0.148 / 0.193 ms** | 0.072 ms | - | 0.38 MB (1.46 MB) | 0.80 MB | 0.65 MB |
 | 2,000 | 4,000 | True | 0.0164 ms | **0.196 / 0.322 ms** | 0.275 ms | **1.40×** | 1.53 MB (5.86 MB) | 3.21 MB | 2.63 MB |
 | 10,000 | 20,000 | True | 0.0197 ms | **0.340 / 0.652 ms** | 1.343 ms | **3.95×** | **7.67 MB** (29.30 MB) | 16.09 MB | 13.16 MB |
 | **50,000** | **100,000** | **True** | **0.0213 ms** | **2.514 / 2.695 ms** | 11.29 ms | **4.49× (8.11× vs v3)** | **38.34 MB** (146.48 MB) | **80.65 MB** | **66.04 MB** |
