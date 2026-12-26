@@ -5,7 +5,7 @@ on top of the official Supermemory Python SDK. Every call shape used here
 is taken from Supermemory's own repository tests
 (``benchmarks/supermemory/packages/docs-test/tests/``):
 
-- ``Supermemory()`` — no-arg constructor, key from environment
+- ``Supermemory()`` - no-arg constructor, key from environment
   (``python/quickstart.py``)
 - ``client.add(content=..., container_tag=..., customId=...)``
   (``python/quickstart.py``, ``typescript/quickstart-v2.ts``)
@@ -36,7 +36,7 @@ Two modes, both fail closed without their prerequisites:
 * **Self-hosted**: ``SUPERMEMORY_BASE_URL`` (their self-hosted server, e.g.
   ``http://localhost:6767``) + the API key that binary prints on first boot
   (also in ``SUPERMEMORY_API_KEY``). The SDK speaks the same API either way
-  — only ``base_url`` differs (their docs: "Point any Supermemory SDK at
+  - only ``base_url`` differs (their docs: "Point any Supermemory SDK at
   it with a one-line change"). Self-hosted ingest is slower (local
   extraction pipeline), so the ingest poll timeout is raised.
 """
@@ -125,6 +125,7 @@ class SupermemorySystem:
                 api_key=os.environ["SUPERMEMORY_API_KEY"], base_url=base)
         else:
             self._client = Supermemory()
+        self._is_v5 = callable(getattr(self._client, "search", None))
         self.ingest_waits = 0
         self.ingest_timeouts = 0
         self.ingest_failed = 0
@@ -137,11 +138,20 @@ class SupermemorySystem:
         )
         if not transcript.strip():
             return
-        res = self._client.add(
-            content=transcript,
-            container_tag=self._container,
-            custom_id=session.session_id,
-        )
+        if self._is_v5:
+            res = self._client.add(
+                self._container,
+                content=transcript,
+                id=session.session_id,
+                task_type="memory",
+                dreaming="instant",
+            )
+        else:
+            res = self._client.add(
+                content=transcript,
+                container_tag=self._container,
+                custom_id=session.session_id,
+            )
         doc_id = getattr(res, "id", None)
         if doc_id is None:
             return
@@ -158,11 +168,43 @@ class SupermemorySystem:
         start = time.monotonic()
         deadline = start + self._timeout
         grace_until = None
+        v5_done_at: float | None = None
+        v5_last_mem_count = -1
+        v5_stable_polls = 0
         while time.monotonic() < deadline:
-            doc = self._client.documents.get(doc_id)
-            status = getattr(doc, "status", None)
-            if status == "done":
-                return
+            if self._is_v5:
+                doc = self._client.documents.get(
+                    self._container, doc_id, include=["memories"]
+                )
+                system = getattr(doc, "system", None)
+                status = getattr(system, "status", None) or getattr(
+                    doc, "status", None
+                )
+                dreaming_status = getattr(system, "dreaming_status", None)
+                mem_count = len(getattr(doc, "memories", None) or [])
+                if status == "done":
+                    if dreaming_status in ("done", "completed", "skipped"):
+                        return
+                    if v5_done_at is None:
+                        v5_done_at = time.monotonic()
+                    if mem_count > 0:
+                        if mem_count == v5_last_mem_count:
+                            v5_stable_polls += 1
+                            if v5_stable_polls >= 3:
+                                return
+                        else:
+                            v5_last_mem_count = mem_count
+                            v5_stable_polls = 0
+                    elif time.monotonic() - v5_done_at >= 180.0:
+                        # No memories extracted 180s after indexing completed.
+                        return
+                    time.sleep(self._poll)
+                    continue
+            else:
+                doc = self._client.documents.get(doc_id)
+                status = getattr(doc, "status", None)
+                if status == "done":
+                    return
             if status == "failed":
                 self.ingest_failed += 1
                 if grace_until is None:
@@ -182,12 +224,20 @@ class SupermemorySystem:
     # --- read path (same reader, same prompt shape as our engine) --------
 
     def answer(self, question: str, question_date: datetime) -> str:
-        res = self._client.search.memories(
-            q=question,
-            container_tag=self._container,
-            search_mode="memories",
-            limit=self._top_k,
-        )
+        if self._is_v5:
+            res = self._client.search(
+                self._container,
+                query=question,
+                search_mode="memories",
+                limit=self._top_k,
+            )
+        else:
+            res = self._client.search.memories(
+                q=question,
+                container_tag=self._container,
+                search_mode="memories",
+                limit=self._top_k,
+            )
         items = list(getattr(res, "results", None) or [])
         if not items:
             return _abstain(question)

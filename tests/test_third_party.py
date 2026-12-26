@@ -169,3 +169,58 @@ def test_ingest_failed_status_recovers_via_grace(monkeypatch) -> None:
                         turns=[Turn(role="user", content="hi")]))
     assert sys_.ingest_failed >= 1
     assert sys_.ingest_timeouts == 0
+
+
+def test_sdk_v5_ingest_and_search(monkeypatch) -> None:
+    class _FakeV5Client:
+        def __init__(self):
+            self.added = []
+            self.searched = []
+            self.doc_polls = 0
+            self.documents = self
+
+        def add(self, namespace, **kwargs):
+            self.added.append((namespace, kwargs))
+            return types.SimpleNamespace(id="doc-v5", status="queued")
+
+        def get(self, namespace, doc_id, include=None):
+            assert namespace == "ns-v5"
+            assert doc_id == "doc-v5"
+            assert include == ["memories"]
+            self.doc_polls += 1
+            mems = (
+                []
+                if self.doc_polls == 1
+                else [types.SimpleNamespace(memory="Lives in Kyoto.")]
+            )
+            return types.SimpleNamespace(
+                id=doc_id,
+                system=types.SimpleNamespace(status="done", dreaming_status=None),
+                memories=mems,
+            )
+
+        def search(self, namespace, **kwargs):
+            self.searched.append((namespace, kwargs))
+            return types.SimpleNamespace(
+                results=[types.SimpleNamespace(memory="Lives in Kyoto.")]
+            )
+
+    client = _FakeV5Client()
+    _install_fake(monkeypatch, client)
+    reader = _Reader()
+    sys_ = SupermemorySystem(reader, container_tag="ns-v5", poll_interval_s=0.0)
+    from contextmemory.eval.protocol import Session, Turn
+
+    sys_.ingest(Session(session_id="s5", timestamp=datetime.now(UTC),
+                        turns=[Turn(role="user", content="I live in Kyoto.")]))
+    assert client.added[0][0] == "ns-v5"
+    assert client.added[0][1]["id"] == "s5"
+    assert client.added[0][1]["task_type"] == "memory"
+    assert client.added[0][1]["dreaming"] == "instant"
+    assert client.doc_polls >= 4  # initial 0 + 3 stable polls at mem_count=1
+
+    out = sys_.answer("Where do I live?", datetime.now(UTC))
+    assert out == "Seattle"
+    assert client.searched[0][0] == "ns-v5"
+    assert client.searched[0][1]["search_mode"] == "memories"
+    assert client.searched[0][1]["query"] == "Where do I live?"
