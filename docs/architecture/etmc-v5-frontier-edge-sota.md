@@ -1,4 +1,4 @@
-# ETMC v5 Architecture — Frontier Accuracy at Bare-Metal Edge CPU Speeds
+# ETMC v5 Architecture - Frontier Accuracy at Bare-Metal Edge CPU Speeds
 
 **Status:** Active production architecture (`v0.5.0`)
 **Supersedes:** ETMC v4 (`docs/architecture/edge-ai-cpu-sota.md`)
@@ -10,13 +10,13 @@
 
 Memory layers in 2026 split into two incompatible camps:
 
-1. **Cloud-heavy LLM pipelines** (Mem0, Supermemory, EverMemOS, Hindsight, Observational Memory) that burn 10–100+ LLM calls on ingestion or read-time reflection — accurate on frontier backbones, but slow (minutes to ingest a few sessions on local hardware), opaque, and infeasible on edge CPUs.
+1. **Cloud-heavy LLM pipelines** (Mem0, Supermemory, EverMemOS, Hindsight, Observational Memory) that burn 10–100+ LLM calls on ingestion or read-time reflection - accurate on frontier backbones, but slow (minutes to ingest a few sessions on local hardware), opaque, and infeasible on edge CPUs.
 2. **Naive chunk RAG** (`hybrid-rag`) that is fast, but fragments multi-session updates, overwrites or misses temporal evolution, drowns real facts in conversational chatter, and lacks abstention discipline.
 
 **ETMC v5** (*Episodic-Temporal Memory Core v5*) closes both gaps with a single zero-dependency C++20 engine plus deterministic linguistic compilation:
 
 - **Zero-LLM write path (`EdgeExtractor` v5)** compiles sessions into bi-temporal `MemoryCell`s, canonical `StateProjection` chains, typed graph edges, and lossless verbatim `EpisodeSpan`s in microseconds.
-- **Zero-LLM default read path** fuses **6 retrieval channels** (Stemmed BM25, 4×-unrolled AVX2/NEON SQ8 Int8 SIMD cosine, IDF-gated Entity Adjacency, Bi-Temporal State Projections, Soft Tags, and a Temporal-Proximity Window Index) with score-aware calibration, query-stem coverage, bigram proximity, and MMR diversity packing — in **`0.34 ms` p50 at 10K cells** and **`2.51 ms` p50 at 50K cells / 100K entries** on a single CPU core.
+- **Zero-LLM default read path** fuses **6 retrieval channels** (Stemmed BM25, 4×-unrolled AVX2/NEON SQ8 Int8 SIMD cosine, IDF-gated Entity Adjacency, Bi-Temporal State Projections, Soft Tags, and a Temporal-Proximity Window Index) with score-aware calibration, query-stem coverage, bigram proximity, and MMR diversity packing - in **`0.34 ms` p50 at 10K cells** and **`2.51 ms` p50 at 50K cells / 100K entries** on a single CPU core.
 - **Opt-in 1-step reflective recall (`FrontierMemorySystem` / `reflect=True`)** lets frontier readers issue one bounded follow-up recall query when initial evidence is partial on complex multi-session synthesis, without changing the zero-LLM storage core.
 
 ---
@@ -31,8 +31,8 @@ ETMC v4's `VectorIndex::score()` allocated a temporary `std::unordered_map` and 
 - **Active-store fast path (`all_active_fast`):** Tracks `inactive_cell_ids_` (`Superseded`, `Forgotten`, `Disputed`), `min_finite_valid_until_`, and `max_observed_` in `Store`. When `at >= max_observed_` and no temporal window filter restricts candidates, `search()` streams directly over `vectors_` using `top_k_excluding(inactive_cell_ids_)` with zero candidate-vector allocation.
 - **4×-unrolled AVX2 SQ8 dot product (`core/src/index.cpp`):** Processes 32 int8 dimensions per iteration across 4 independent `__m256` FMA accumulators to saturate dual FMA pipelines and hide latency.
 - **Measured result (`benchmarks/results/edge_cpu_v5.json`, Ryzen 7 5700G, 768d):**
-  - 10,000 cells (20,000 entries): **`0.340 ms` p50** (down from `1.343 ms` in v4 — **3.95× faster**).
-  - 50,000 cells (100,000 entries): **`2.514 ms` p50** (`p95 2.695 ms`, down from `11.29 ms` in v4 — **4.49× faster**, and **8.11× faster** than v3 `20.38 ms`).
+  - 10,000 cells (20,000 entries): **`0.340 ms` p50** (down from `1.343 ms` in v4 - **3.95× faster**).
+  - 50,000 cells (100,000 entries): **`2.514 ms` p50** (`p95 2.695 ms`, down from `11.29 ms` in v4 - **4.49× faster**, and **8.11× faster** than v3 `20.38 ms`).
   - SQ8 fidelity: `rms_cos_err = 0.000393`, `Recall@10 = 0.990`, **`3.82×` RAM compression** (`38.34 MB` vs `146.48 MB` float32 at 50K cells).
   - Incremental WAL (`save_incremental()`): **`0.011 ms` p50** at 10K cells (**`3,641×`** faster than full atomic save).
 
@@ -90,6 +90,6 @@ Two subtle failure modes appear in long multi-speaker dialogues and 50-session L
 
 ## 5. Verification
 
-- **C++20 core:** 26 tests, 150 checks, 0 failures, 0 warnings — clean under both Release and **ASan + UBSan**.
-- **Python suite:** 153 tests (`pytest`) + `ruff` lint clean, zero new runtime dependencies (`httpx`, `textual` only).
+- **C++20 core:** 26 tests, 150 checks, 0 failures, 0 warnings - clean under both Release and **ASan + UBSan**.
+- **Python suite:** 154 tests (`pytest`) + `ruff` lint clean, zero new runtime dependencies (`httpx`, `textual` only).
 - **Evidence report:** [`reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md`](../../reports/runs/2026-12-25-etmc-v5-frontier-edge-sota.md).
