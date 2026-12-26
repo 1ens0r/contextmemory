@@ -99,6 +99,8 @@ jobs:
       - uses: pypa/cibuildwheel@v2.22
         env:
           CIBW_ARCHS_MACOS: "x86_64 arm64"
+          CIBW_ENVIRONMENT_MACOS: "MACOSX_DEPLOYMENT_TARGET=11.0"
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           CIBW_SKIP: "cp38-* cp39-* cp310-* *-win32 *_i686 pp*"
           CIBW_TEST_COMMAND: "python -c \"from contextmemory import MemoryClient; c = MemoryClient('ci', journal_path=None); c.add('ok', subject='u', predicate='s', object='ok'); assert c.recall('ok').hits\""
       - uses: actions/upload-artifact@v4
