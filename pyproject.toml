@@ -6,14 +6,48 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "contextmemory"
 version = "0.5.0"
-description = "ETMC v5 graph + bi-temporal memory layer for Frontier and Edge AI agents. Zero-dependency C++20 SQ8 SIMD core, deterministic sub-millisecond recall."
+description = "SOTA local-first AI agent memory: zero-dependency C++20 bi-temporal engine (82.8% LongMemEval-S 0-LLM, 2.5ms @ 100K entries, MCP + Python + HTTP)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
+authors = [{ name = "ContextMemory Contributors" }]
+keywords = [
+    "ai",
+    "agents",
+    "memory",
+    "llm",
+    "mcp",
+    "rag",
+    "cpp20",
+    "edge-ai",
+    "bitemporal",
+    "ollama",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Database :: Database Engines/Servers",
+]
 dependencies = [
     "httpx>=0.27",
     "textual>=0.80",
 ]
+
+[project.urls]
+Homepage = "https://github.com/1ens0r/contextmemory"
+Repository = "https://github.com/1ens0r/contextmemory"
+Issues = "https://github.com/1ens0r/contextmemory/issues"
+Changelog = "https://github.com/1ens0r/contextmemory/blob/main/CHANGELOG.md"
+Benchmarks = "https://github.com/1ens0r/contextmemory/blob/main/BENCHMARKS.md"
 
 [project.optional-dependencies]
 dev = [
